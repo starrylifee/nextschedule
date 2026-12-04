@@ -154,8 +154,14 @@ function generate(S0, fresh) {
       dir: Number(t.dir) === -1 ? -1 : 1, start: t.start | 0, sd: t.sd | 0, sp: t.sp | 0, maxDay: t.maxDay | 0, room: t.room || '', cls: t.cls || '',
     })),
   };
-  const grid = {}, bad = new Set(), warn = [], rows = {};
-  const W = m => { if (!warn.includes(m)) warn.push(m); };
+  const grid = {}, bad = new Set(), warn = [], notes = [], rows = {};
+  // 경고 글과 함께 화면에서 강조할 줄(tids)·칸(keys), 누르면 바로 고치는 방법(fixes)을 담는다
+  const W = (m, n) => {
+    let i = warn.indexOf(m);
+    if (i < 0) { i = warn.push(m) - 1; notes[i] = { tids: [], keys: [], fixes: [] }; }
+    if (n) for (const f of ['tids', 'keys', 'fixes']) if (n[f]) notes[i][f].push(...n[f]);
+    return i;
+  };
   const subjOf = new Map(S.subjects.map(s => [s.id, s])), rowOf = new Map(S.teachers.map(t => [t.id, t]));
   const inRange = (g, c, d, p) => c >= 1 && c <= S.classes[g - 1] && p >= 0 && p < S.periods[g - 1][d];
   const prot = k => S.protect?.[k]?.lv || '';
@@ -194,12 +200,15 @@ function generate(S0, fresh) {
     }
   }
   const room4 = r => avail.get(r)?.size ?? ND * P;
+  const over = [];   // 칸보다 시간이 많은 사람·특별실: 강제로 넣은 뒤 관련 칸과 해결 방법을 붙인다
+  const rowsOfRes = r => order.filter(t => subjOf.has(t.subj) && resKeys(S, t).includes(r));
   for (const [r, n] of demand) {
     const cap = room4(r); if (n <= cap) continue;
-    const kan = cap + '칸' + (cap < ND * P ? '(담당 학급의 교시 수와 수업 요일 기준)' : '');
-    if (r[0] === 'p') W(`${r.slice(2)}: 주 ${n}시간은 들어갈 수 있는 ${kan}보다 많습니다. 사람을 나누거나 시수를 줄여야 합니다.`);
-    else if (r[0] === 'r') W(`${roomOf(S, r.slice(2)).name}: 쓰려는 시간(주 ${n})이 쓸 수 있는 ${kan}보다 많습니다. 일부 수업은 다른 곳에서 해야 합니다.`);
-    else W(`${rowOf.get(r.slice(2)).name}: 주 ${n}시간은 들어갈 수 있는 ${kan}보다 많습니다. 줄을 나누거나 시수를 줄여야 합니다.`);
+    const a = avail.get(r), per = DAYS.map((dn, d) => { let m = 0; for (let p = 0; p < P; p++) if (a && a.has(d * P + p)) m++; return m ? dn + m : ''; }).filter(Boolean).join('·');
+    const ts = rowsOfRes(r), hrs = ts.map(t => `${classesOf(S, t).length}개 반 × ${t.h}시간`).join(' + ');
+    const name = r[0] === 'p' ? r.slice(2) : r[0] === 'r' ? roomOf(S, r.slice(2)).name : rowOf.get(r.slice(2)).name;
+    const i = W(`${name}: ${hrs} = 주 ${n}시간인데, 수업할 수 있는 시간은 ${per} = ${cap}칸이라 ${n - cap}시간이 같은 시간에 겹칩니다.`, { tids: ts.map(t => t.id) });
+    over.push({ i, r, ts });
   }
 
   const placeRaw = (u, d, p) => {
@@ -414,13 +423,53 @@ function generate(S0, fresh) {
     const k = key(u.g, u.c, u.d, u.p + i);
     if (prot(k) === 'soft') W(`${u.g}학년 ${u.c}반 ${DAYS[u.d]}요일 ${u.p + i + 1}교시: 다른 자리가 없어 비워 둘 시간에 ${u.t.name} 수업이 들어갔습니다.`);
   }
+  // 끝내 자리가 없는 수업도 빼지 않는다. 그 반의 빈 칸 가운데 덜 겹치는 곳에 넣고, 겹친 칸은 빨간 테두리로 보인다.
+  const forced = [];
+  for (const u of live) if (u.d < 0) {
+    let best = null;
+    for (let d = 0; d < ND; d++) if (u.t.days[d]) for (let p = 0; p + u.len <= P; p++) {
+      let ok = true, w = 0;
+      for (let i = 0; i < u.len; i++) {
+        const k = key(u.g, u.c, d, p + i);
+        if (!inRange(u.g, u.c, d, p + i) || grid[k] || prot(k) === 'hard') { ok = false; break; }
+        if (prot(k) === 'soft') w += 50;
+        for (const r of u.res) if (occOf(r)[d * P + p + i]) w += 100;
+      }
+      if (!ok) continue;
+      if ((sdu[sdk(u.g, u.c, d, u.t.subj)] || 0) >= u.cap) w += 20;
+      w += dayLoad(u.g, u.c, d);
+      if (!best || w < best.w) best = { d, p, w };
+    }
+    if (!best) continue;
+    u.d = best.d; u.p = best.p; u.hit = []; forced.push(u);
+    for (let i = 0; i < u.len; i++) {
+      const k = key(u.g, u.c, u.d, u.p + i);
+      grid[k] = { s: u.t.subj, t: u.t.id, r: u.room, f: 1 }; cellUnit[k] = u;
+      for (const r of u.res) { const a = occOf(r), k2 = a[u.d * P + u.p + i]; if (k2) { bad.add(k); bad.add(k2); u.hit.push(k, k2); } else a[u.d * P + u.p + i] = k; }
+    }
+    const sk = sdk(u.g, u.c, u.d, u.t.subj); sdu[sk] = (sdu[sk] || 0) + 1;
+  }
+  const cellsOfU = u => Array.from({ length: u.len }, (_, i) => key(u.g, u.c, u.d, u.p + i));
   const unplaced = live.filter(u => u.d < 0);
   for (const x of ctxs) {
-    const mine = unplaced.filter(u => u.t === x.t); if (!mine.length) continue;
-    const n = mine.reduce((a, u) => a + u.len, 0), who = [...new Set(mine.map(u => `${u.g}-${u.c}`))];
-    const why = x.res.some(r => (demand.get(r) || 0) > room4(r)) ?'주에 들어갈 수 있는 칸보다 시수가 많습니다'
-      : x.res.some(r => freeOf(r) < 1) ? '빈 시간이 남아 있지 않습니다' : '담당 학급의 빈 칸과 빈 시간이 서로 맞지 않습니다';
-    W(`${x.t.name}: ${n}시간을 넣지 못했습니다(${who.slice(0, 6).join(', ')}${who.length > 6 ? ' 등 ' + who.length + '개 반' : ''}). ${why}. 못 넣은 시간은 담임 수업으로 채웠습니다.`);
+    const fm = forced.filter(u => u.t === x.t), um = unplaced.filter(u => u.t === x.t);
+    const who = a => { const w = [...new Set(a.map(u => `${u.g}-${u.c}`))]; return w.slice(0, 6).join(', ') + (w.length > 6 ? ' 등 ' + w.length + '개 반' : ''); };
+    if (fm.length && !over.some(o => o.ts.includes(x.t))) W(`${x.t.name}: ${fm.reduce((a, u) => a + u.len, 0)}시간은 빈 시간이 없어 다른 반 수업과 같은 시간에 겹치게 넣었습니다(${who(fm)}). 빨간 테두리 칸입니다.`,
+      { tids: [x.t.id], keys: fm.flatMap(u => [...cellsOfU(u), ...u.hit]) });
+    if (um.length) W(`${x.t.name}: ${um.reduce((a, u) => a + u.len, 0)}시간은 그 반에 빈 칸이 없어 넣지 못했습니다(${who(um)}). 그 반의 직접 고친 칸이나 비워 둘 시간을 확인하세요.`, { tids: [x.t.id] });
+  }
+  // 시간이 칸보다 많을 때의 해결 방법: 그날 교시 늘리기, 겹친 반을 떼어 다른 선생님 줄로
+  for (const o of over) {
+    const fm = forced.filter(u => o.ts.includes(u.t));
+    notes[o.i].keys.push(...fm.flatMap(u => [...cellsOfU(u), ...u.hit]));
+    if (fm.length) warn[o.i] += ` 겹치게 넣은 칸(${[...new Set(fm.map(u => u.g + '-' + u.c + ' ' + DAYS[u.d] + ' ' + (u.p + 1) + '교시'))].join(', ')})은 빨간 테두리로 보입니다.`;
+    const gs = [...new Set(o.ts.flatMap(t => classesOf(S, t).map(([g]) => g)))].sort((a, b) => a - b);
+    let bd = -1, bm = P;
+    for (let d = 0; d < ND; d++) if (o.ts.some(t => t.days[d])) { const m = Math.max(...gs.map(g => S.periods[g - 1][d])); if (m < bm) { bm = m; bd = d; } }
+    if (bd >= 0) notes[o.i].fixes.push({ type: 'period', grades: gs, d: bd, to: bm + 1, label: `${gs.join('·')}학년 ${DAYS[bd]}요일을 ${bm + 1}교시로 늘리기` });
+    const u = fm[0], t = u ? u.t : [...o.ts].sort((a, b) => classesOf(S, b).length - classesOf(S, a).length)[0];
+    const last = u ? [u.g, u.c] : t && classesOf(S, t).slice(-1)[0];
+    if (t && last && classesOf(S, t).length > 1) notes[o.i].fixes.push({ type: 'split', t: t.id, g: last[0], c: last[1], label: `${t.name}에서 ${last[0]}-${last[1]}반을 떼어 다른 선생님 줄로` });
   }
 
   // 4. 담임 수업으로 나머지 채우기. 학급마다 다르게 나오도록 학급 번호로 만든 난수를 쓴다.
@@ -503,10 +552,11 @@ function generate(S0, fresh) {
 
   // 5. 줄별 요약(배치 수, 요일별 수업 수, 순서대로 이어진 비율)
   const cellsBy = {};
-  for (const [k, v] of Object.entries(grid)) if (v.t) (cellsBy[v.t] ||= []).push(k.split('-').map(Number));
+  const forcedBy = {};
+  for (const [k, v] of Object.entries(grid)) if (v.t) { (cellsBy[v.t] ||= []).push(k.split('-').map(Number)); if (v.f) forcedBy[v.t] = (forcedBy[v.t] || 0) + 1; }
   for (const t of S.teachers) {
     const info = rows[t.id], cs = cellsBy[t.id] || []; if (!info) continue;
-    info.placed = cs.length; for (const [, , d] of cs) info.perDay[d]++;
+    info.placed = cs.length; info.forced = forcedBy[t.id] || 0; for (const [, , d] of cs) info.perDay[d]++;
     const cl = classesOf(S, t), idx = new Map(cl.map(([g, c], i) => [g + '-' + c, i])), n = cl.length;
     cs.sort((a, b) => a[2] - b[2] || a[3] - b[3]);
     if (cs.length) info.first = { d: cs[0][2], p: cs[0][3], idx: idx.get(cs[0][0] + '-' + cs[0][1]) ?? 0 };
@@ -523,7 +573,7 @@ function generate(S0, fresh) {
     }
     info.seqAll = vis.length - 1; info.seqOk = vis.length - 1 - best;
   }
-  return { grid, warn, bad, rows, spare, unplaced: unplaced.map(u => ({ t: u.t.id, g: u.g, c: u.c, len: u.len })) };
+  return { grid, warn, notes, bad, rows, spare, unplaced: unplaced.map(u => ({ t: u.t.id, g: u.g, c: u.c, len: u.len })) };
 }
 
 // 배치 결과를 '지난 배치'로 저장할 모양으로 줄인다. { 칸: '과목' 또는 '과목|줄' }

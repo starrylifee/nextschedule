@@ -54,6 +54,7 @@ function cellInfo(g, c, d, p, pl = plan) {
   if (pl.bad.has(k)) cls += ' bad';
   const who = t ? (kc(t) === 'co' ? `${t.name}(협력) + 담임 임장` : kc(t) === 'fac' ? `담임 · ${r ? r.name : t.name} 사용` : `${t.name}(전담)`) : s ? '담임' : '여유';
   const title = `${g}-${c} ${DAYS[d]} ${p + 1}교시 · ${s ? s.name : '비어 있음'} · ${who}${r && !(t && kc(t) === 'fac') ? ' · ' + r.name : ''}${v?.memo ? ' · ' + v.memo : ''}`
+    + (v?.f ? ' · 시간이 모자라 다른 반 수업과 겹치게 넣은 수업' : '')
     + (pr ? ` · 비워 둘 시간(${pr.lv === 'hard' ? '절대 넣지 않기' : '가능하면 피하기'}${pr.memo ? ', ' + pr.memo : ''})` : '') + (pl.bad.has(k) ? ' · 같은 시간에 겹침' : '');
   return { k, cls, txt: s ? s.short : '', title, style: t ? tcol(t) : '', mark: pr ? `<i class="pm ${pr.lv === 'hard' ? 'hard' : 'soft'}"></i>` : '', v, s, t, r };
 }
@@ -375,7 +376,7 @@ function timeTravel(from, to, word) {
   let s = null; try { s = TT.normalize(JSON.parse(from.pop())); } catch {}
   if (!s) return renderUndo();
   to.push(snap); state = s; state.savedAt = Date.now();
-  resetPick(); drawer = { kind: '', k: '' };
+  resetPick(); if (drawer.kind !== 'check') drawer = { kind: '', k: '' };
   generate(); flash = { cls: 'ok', txt: word }; render(); persist();
 }
 const undoIt = () => timeTravel(undo, redo, '한 단계 되돌렸습니다.');
@@ -499,6 +500,51 @@ function commitMove() {
   state.base = TT.baseOf(mv.plan); state.sample = false; mv = null; mode = 'edit';
   changed('keep');
   flash = { cls: 'ok', k: key(g, c, cur.d, cur.p), txt: `${t.name} 줄을 ${g}-${c} ${DAYS[cur.d]} ${cur.p + 1}교시부터 시작하도록 정했습니다.` + (n ? ` 다른 수업 ${n}시간이 자리를 옮겼습니다.` : '') + ' 되돌리기(Ctrl+Z)로 취소할 수 있습니다.' };
+  renderStatus();
+}
+
+/* ---------- 경고 강조·해결 ---------- */
+const sameRes = (a, b) => { const x = teacher(a.t), y = teacher(b.t); return (x && y && kc(x) !== 'fac' && kc(y) !== 'fac' && x.name.trim() === y.name.trim()) || (a.r && a.r === b.r); };
+// 빨간 테두리 칸이 왜 그런지
+function badWhy(k) {
+  const v = plan.grid[k] || {}, t = teacher(v.t), r = room(v.r);
+  const others = Object.keys(plan.grid).filter(k2 => k2 !== k && timeOf(k2) === timeOf(k) && plan.bad.has(k2) && sameRes(plan.grid[k2], v)).map(classOf);
+  const who = t && kc(t) !== 'fac' ? t.name : r ? r.name : '같은 선생님';
+  let txt = `${cellName(k)}: ${who} 수업이 ${others.length ? others.join(', ') + '반' : '다른 반'} 수업과 같은 시간이라 겹칩니다.`;
+  if (v.f) txt += ' 맡은 시간이 수업할 수 있는 칸보다 많아 겹치게 넣었습니다. 위쪽 경고에서 해결 방법을 고를 수 있습니다.';
+  else if (v.m || state.fixed[k]) txt += ' 직접 고친 칸이 다른 수업과 부딪힙니다. 칸을 다시 고치거나 고정을 풀어 주세요.';
+  return txt;
+}
+// 경고 i의 원인을 표에 보여 준다: 관련 줄은 진하게, 원인 칸은 굵은 테두리로, 나머지는 흐리게
+function showNote(i) {
+  const n = plan.notes?.[i]; if (!n || route() !== 'all') return;
+  const keys = new Set(n.keys), tids = new Set(n.tids); let first = null;
+  for (const td of document.querySelectorAll('#view .mx td[data-k]')) {
+    const k = td.dataset.k, v = plan.grid[k];
+    td.classList.remove('dim', 'dim2', 'hl', 'hl2');
+    if (keys.has(k)) { td.classList.add('hl2'); first ||= td; }
+    else if (v && tids.has(v.t)) td.classList.add('hl');
+    else if (keys.size || tids.size) td.classList.add('dim');
+  }
+  first?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  hover = { cls: 'bad', txt: plan.warn[i] }; renderStatus();
+}
+function hideNote() { if (!hover) return; hover = null; paint(); renderStatus(); }
+function applyFix(i, j) {
+  const f = plan.notes?.[i]?.fixes?.[j]; if (!f) return;
+  if (f.type === 'period') for (const g of f.grades) state.periods[g - 1][f.d] = Math.min(P, Math.max(state.periods[g - 1][f.d], f.to));
+  else if (f.type === 'split') {
+    const t = teacher(f.t); if (!t) return;
+    const rest = TT.classesOf(state, t).filter(([g, c]) => !(g === f.g && c === f.c)).filter(([g]) => g === f.g).map(([, c]) => c);
+    if (t.grades.length > 1) {   // 여러 학년 줄: 그 학년만 따로 떼어 같은 이름의 줄로 둔다(같은 사람)
+      t.grades = t.grades.filter(g => g !== f.g);
+      if (rest.length) state.teachers.splice(state.teachers.indexOf(t) + 1, 0, { ...t, id: uid('t'), grades: [f.g], cls: rest.join(','), days: [...t.days] });
+    } else t.cls = rest.join(',');
+    state.teachers.push(newRow({ name: `${subj(t.subj)?.name || t.name} 추가(${f.g}-${f.c})`, kind: t.kind, subj: t.subj, grades: [f.g], h: t.h, cls: String(f.c), room: t.room }));
+  }
+  state.sample = false; hover = null;
+  changed('set');
+  flash = { cls: 'ok', txt: `"${f.label}"를 적용했습니다.` + (f.type === 'split' ? ' 새 줄의 이름은 설정 탭에서 맡을 선생님 이름으로 바꿔 주세요.' : '') + ' 되돌리기(Ctrl+Z)로 취소할 수 있습니다.' };
   renderStatus();
 }
 
@@ -694,7 +740,7 @@ function checkList() {
   const sp = [];
   for (let g = 1; g <= G; g++) { const s = plan.spare[g - 1]; if (s) sp.push(`<span class="chip ${s.plan < 0 ? 'bad' : 'info'}">${g}학년 ${s.lo === s.hi ? s.lo : s.lo + '~' + s.hi}칸</span>`); }
   return `<button class="btn small close" data-act="closeDrawer">닫기 (Esc)</button><h2>배치 점검</h2>
-    <h3>경고 ${plan.warn.length}건</h3>${plan.warn.length ? `<ul class="msgs">${plan.warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : '<p>경고가 없습니다.</p>'}
+    <h3>경고 ${plan.warn.length}건</h3>${plan.warn.length ? `<p class="note">경고에 마우스를 올리면 표에서 그 원인이 되는 칸이 강조됩니다.</p><ul class="msgs">${plan.warn.map((w, i) => { const fx = plan.notes?.[i]?.fixes || []; return `<li data-wi="${i}" tabindex="0">${esc(w)}${fx.length ? `<span class="fixes">${fx.map((f, j) => `<button class="btn small" data-act="fix" data-i="${i}" data-j="${j}">${esc(f.label)}</button>`).join('')}</span>` : ''}</li>`; }).join('')}</ul>` : '<p>경고가 없습니다.</p>'}
     ${plan.bad.size ? `<h3>같은 시간 겹침</h3><p>${plan.bad.size}칸이 겹칩니다. 표에서 빨간 테두리로 표시됩니다.</p>` : ''}
     <h3>학년별 여유 칸(학급마다)</h3><div class="bar">${sp.join('') || '<span class="muted">학급이 없습니다.</span>'}</div>
     <h3>직접 정한 것</h3><p>고정한 칸 ${Object.keys(state.fixed).length}칸 · 비워 둘 시간 ${Object.keys(state.protect).length}칸</p>`;
@@ -832,11 +878,11 @@ function wizShow() {
     <div class="wz-ex">예시 넣기 ${['영어 34 2', '영어 56 3', '과학 34 3', '과학 56 3', '체육 56 2', '체육 34 1 협력'].map(x => `<button data-w="ex" data-v="${x}">${x}</button>`).join('')}</div>`;
   else {
     const p = TT.generate(d), rows = Object.values(p.rows);
-    const want = rows.reduce((a, r) => a + r.want, 0), lack = rows.reduce((a, r) => a + Math.max(0, r.want - r.placed), 0);
+    const want = rows.reduce((a, r) => a + r.want, 0), lack = rows.reduce((a, r) => a + Math.max(0, r.want - r.placed) + (r.forced || 0), 0);
     body = `<h2>이대로 시작할까요?</h2><p>"시작하기"를 누르면 바로 자동 배치합니다. 주당 시수와 특별실은 지금 값 그대로 쓰며, 설정 탭에서 언제든 바꿀 수 있습니다.</p>
       <div class="wz-sum"><div>학급<b>${d.classes.reduce((a, n) => a + n, 0)}개</b></div><div>전담·강사 줄<b>${d.teachers.length}개</b></div><div>넣을 수업<b>주 ${want}시간</b></div></div>
       ${!d.teachers.length ? '<p class="wz-msg">전담 선생님이 없으면 담임 수업만 채워집니다. 나중에 설정 탭에서 추가해도 됩니다.</p>'
-        : lack ? `<p class="wz-msg">자리가 모자라 넣지 못하는 수업이 있습니다: ${esc(d.teachers.filter(t => p.rows[t.id] && p.rows[t.id].placed < p.rows[t.id].want).map(t => `${t.name}(주 ${p.rows[t.id].want}시간 중 ${p.rows[t.id].want - p.rows[t.id].placed}시간)`).join(', '))}.
+        : lack ? `<p class="wz-msg">자리가 모자라 다른 반 수업과 겹치게 들어가는 수업이 있습니다: ${esc(d.teachers.filter(t => p.rows[t.id] && (p.rows[t.id].placed < p.rows[t.id].want || p.rows[t.id].forced)).map(t => `${t.name}(주 ${p.rows[t.id].want}시간 중 ${p.rows[t.id].want - p.rows[t.id].placed + (p.rows[t.id].forced || 0)}시간)`).join(', '))}.
             한 선생님이 맡기에 시간이 많으면, 같은 과목 줄을 하나 더 넣고 담당 반을 나누세요(설정 탭의 "담당 반"). 이전으로 돌아가 고쳐도 되고, 시작한 뒤 고쳐도 됩니다.</p>` : '<p class="wz-msg ok">모든 수업이 자리에 들어갑니다.</p>'}`;
   }
   wz.innerHTML = `<div class="g-in"><ol class="wz-steps">${WSTEPS.map((s, j) => `<li class="${j < i ? 'done' : ''}"${j === i ? ' aria-current="step"' : ''}>${j + 1}. ${s}</li>`).join('')}</ol>
@@ -1051,6 +1097,7 @@ document.addEventListener('click', async e => {
   const a = b.dataset.act; flash = null; hover = null;
   if (inMenu) menuAct(a);
   else if (a === 'done') endTask();
+  else if (a === 'fix') applyFix(+b.dataset.i, +b.dataset.j);
   else if (a === 'guide') guideOpen(0);
   else if (a === 'wizard') wizStart(true);
   else if (a === 'toMove' || a === 'toFind') { const t = teacher(focusT); if (t) { mode = a === 'toMove' ? 'move' : 'find'; resetPick(); mvDir = t.dir; findCls = ''; drawer = { kind: '', k: '' }; render(); } }
@@ -1148,6 +1195,14 @@ document.addEventListener('keydown', e => {
 });
 // 마우스를 올린 칸: 옮기기는 그 칸에서 시작하는 모습을 미리 보여 주고, 맞바꾸기·빈 곳 찾기는 되는지와 이유를 알려 준다
 document.addEventListener('mouseover', e => {
+  const wi = e.target.closest && e.target.closest('.msgs li[data-wi]');
+  if (wi) { if (+wi.dataset.wi !== noteOn) { noteOn = +wi.dataset.wi; showNote(noteOn); } return; }
+  if (noteOn >= 0 && !(e.target.closest && e.target.closest('.msgs'))) { noteOn = -1; hideNote(); }
+  if (mode === 'edit' && lastRoute === 'all' && e.target.closest) {
+    const td = e.target.closest('.mx td[data-k]');
+    if (td && plan.bad.has(td.dataset.k)) { hover = { cls: 'bad', txt: badWhy(td.dataset.k) }; return renderStatus(); }
+    if (hover && hover.cls === 'bad') { hover = null; renderStatus(); }
+  }
   if (mode === 'edit' || lastRoute !== 'all' || !e.target.closest) return;
   const td = e.target.closest('.mx td[data-k]'), k = td && td.dataset.k;
   if (!td) {
@@ -1175,6 +1230,8 @@ $('#file').addEventListener('change', async e => {
   if (ok) changed('keep'); else ask('불러올 수 없는 파일입니다', '이 도구에서 내보낸 ' + FILE + ' 파일을 골라 주세요.', '확인');
 });
 window.addEventListener('hashchange', () => { wantFocus = true; render(); });
+let noteOn = -1;
+document.addEventListener('focusin', e => { const wi = e.target.closest && e.target.closest('.msgs li[data-wi]'); if (wi) { noteOn = +wi.dataset.wi; showNote(noteOn); } else if (noteOn >= 0 && !(e.target.closest && e.target.closest('.msgs'))) { noteOn = -1; hideNote(); } });
 window.addEventListener('resize', () => { closeMenu(false); fitMatrix(); });
 document.addEventListener('scroll', e => { if (!cm.contains(e.target)) closeMenu(false); }, true);
 

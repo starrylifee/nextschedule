@@ -21,7 +21,7 @@ function sample() {
   ];
   const hours = {}, delta = {};
   subs.forEach(s => { hours[s.id] = s.h; delta[s.id] = [0,0,0,0,0,0]; delete s.h; });
-  const T = (name, kind, subj, grades, h, color, room = '') => ({ id: uid('t'), name, kind, subj, grades, h, color, room, cls: '', start: 0, dir: 1, maxDay: 0, days: [true, true, true, true, true] });
+  const T = (name, kind, subj, grades, h, color, room = '') => ({ id: uid('t'), name, kind, subj, grades, h, color, room, cls: '', start: 0, sd: 0, sp: 0, dir: 1, maxDay: 0, days: [true, true, true, true, true] });
   return {
     v: 2, sample: true, savedAt: 0,
     classes: [6,6,6,6,6,6],
@@ -77,7 +77,7 @@ function normalize(data) {
       grades: [...new Set(gr.map(Number).filter(g => Number.isInteger(g) && g >= 1 && g <= G))].sort((a, b) => a - b),
       h: int(t.h, 0, 6, 1), color: int(t.color, 0, NCOL - 1, -1),
       room: rmap.get(String(t.room ?? '')) || '', cls: String(t.cls ?? '').replace(/[^\d,~\- ]/g, '').slice(0, 30),
-      start: int(t.start, 0, 99, 0), dir: Number(t.dir) === -1 ? -1 : 1, maxDay: int(t.maxDay, 0, P, 0),
+      start: int(t.start, 0, 99, 0), sd: int(t.sd, 0, ND, 0), sp: int(t.sp, 0, P, 0), dir: Number(t.dir) === -1 ? -1 : 1, maxDay: int(t.maxDay, 0, P, 0),
       days: days.some(Boolean) ? days : [true, true, true, true, true],
     };
     if (row.color >= 0) used[row.color]++;
@@ -100,6 +100,16 @@ function normalize(data) {
   S.protect = {};
   for (const [k, v] of Object.entries(obj(data.protect))) if (cellKey.test(k) && v && typeof v === 'object')
     S.protect[k] = { lv: v.lv === 'hard' ? 'hard' : 'soft', memo: String(v.memo ?? '').trim().slice(0, 30) };
+  // 지난 배치: 칸을 직접 고칠 때 나머지를 그대로 두기 위해 함께 저장한다
+  S.hold = !!data.hold;
+  const kept = {};
+  for (const [k, v] of Object.entries(obj(data.base))) {
+    if (!cellKey.test(k) || typeof v !== 'string') continue;
+    const [a, b] = v.split('|'), sid = smap.get(a); if (!sid) continue;
+    const tid = b ? tmap.get(b) : '';
+    kept[k] = tid ? sid + '|' + tid : sid;
+  }
+  if (Object.keys(kept).length) S.base = kept;
   return S;
 }
 
@@ -134,14 +144,14 @@ const slots = (S, g) => S.periods[g - 1].reduce((a, b) => a + b, 0);
 
 /* ---------- 자동 배치 ---------- */
 const ALLDAYS = [true, true, true, true, true];
-function generate(S0) {
+function generate(S0, fresh) {
   // 빠진 항목이 있어도 돌아가도록 기본값을 채운 사본으로 계산한다
   const S = {
     ...S0, fixed: S0.fixed || {}, protect: S0.protect || {}, rooms: S0.rooms || [], lunch: S0.lunch || [4, 4, 4, 4, 4, 4],
     teachers: (S0.teachers || []).map(t => ({
       ...t, name: String(t.name ?? ''), grades: Array.isArray(t.grades) ? t.grades : [], h: Math.max(0, Math.round(Number(t.h)) || 0),
       days: Array.isArray(t.days) && t.days.length === ND && t.days.some(Boolean) ? t.days : ALLDAYS,
-      dir: Number(t.dir) === -1 ? -1 : 1, start: t.start | 0, maxDay: t.maxDay | 0, room: t.room || '', cls: t.cls || '',
+      dir: Number(t.dir) === -1 ? -1 : 1, start: t.start | 0, sd: t.sd | 0, sp: t.sp | 0, maxDay: t.maxDay | 0, room: t.room || '', cls: t.cls || '',
     })),
   };
   const grid = {}, bad = new Set(), warn = [], rows = {};
@@ -149,6 +159,7 @@ function generate(S0) {
   const subjOf = new Map(S.subjects.map(s => [s.id, s])), rowOf = new Map(S.teachers.map(t => [t.id, t]));
   const inRange = (g, c, d, p) => c >= 1 && c <= S.classes[g - 1] && p >= 0 && p < S.periods[g - 1][d];
   const prot = k => S.protect?.[k]?.lv || '';
+  const base = !fresh && S.base && typeof S.base === 'object' ? S.base : null;   // 지난 배치
 
   const occ = new Map();   // 자원 → 30칸(요일·교시) 점유한 학급 칸
   const occOf = r => { let a = occ.get(r); if (!a) occ.set(r, a = new Array(ND * P)); return a; };
@@ -282,18 +293,20 @@ function generate(S0) {
   }
 
   // 한 가지 출발(시작 요일 off, 시작 반 s)로 순서대로 놓아 보고 점수를 매긴다. 점수가 낮을수록 좋다.
+  // 시작 교시(sp)를 정해 둔 줄은 첫날에 그 교시부터 놓는다.
   function tryVariant(x, off, s) {
     const { t, n, perClass, rounds } = x, q = [], mark = log.length, prim = x.res[0];
     for (let r = 0; r < rounds; r++) for (let i = 0; i < n; i++) {
       const a = perClass[((s + t.dir * i) % n + n) % n], j = r - (rounds - a.length);
-      if (j >= 0) q.push(a[j]);
+      if (j >= 0 && a[j].d < 0) q.push(a[j]);
     }
     const days = []; for (let i = 0; i < ND; i++) { const d = (off + i) % ND; if (t.days[d]) days.push(d); }
     let cells = q.reduce((a, u) => a + u.len, 0), over = 0, load = 0;
+    const p0 = t.sp >= 1 && t.sp <= P ? t.sp - 1 : 0;
     days.forEach((d, di) => {
       let cnt = dayCount(prim, d);
       const lim = x.even ? Math.min(x.cap, cnt + Math.ceil(cells / (days.length - di))) : x.cap;
-      for (let p = 0; p < P && q.length && cnt < lim; p++) {
+      for (let p = di ? 0 : p0; p < P && q.length && cnt < lim; p++) {
         if (occOf(prim)[d * P + p]) continue;
         let pick = -1, lastIdx = -1;
         for (let i = 0; i < q.length; i++) {
@@ -320,15 +333,35 @@ function generate(S0) {
     rollback(mark);
     return { score, pos };
   }
-  for (const x of ctxs) {
-    const n = x.n, pinned = x.t.start >= 1 && x.t.start <= n, step = n > 24 ? 2 : 1;
-    let best = null;
-    for (let off = 0; off < ND; off++) for (let s = pinned ? x.t.start - 1 : 0; s < n; s += step) {
-      const r = tryVariant(x, off, s);
-      if (!best || r.score < best.score) best = r;
-      if (pinned) break;
+  // 지난 배치가 있으면 그 자리를 먼저 되살린다. 직접 고친 칸 때문에 못 들어가는 수업만 새로 자리를 찾는다.
+  const kept = new Set();
+  if (base) {
+    const at = {};
+    for (const [k, v] of Object.entries(base)) {
+      const i = v.indexOf('|'); if (i < 0) continue;
+      const [g, c, d, p] = k.split('-').map(Number);
+      (at[v.slice(i + 1) + '|' + g + '-' + c] ||= []).push([d, p]);
     }
-    x.units.forEach((u, i) => { if (best.pos[i][0] >= 0) placeRaw(u, best.pos[i][0], best.pos[i][1]); });
+    for (const a of Object.values(at)) a.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+    for (const x of ctxs) for (const u of x.units) {
+      const a = at[x.t.id + '|' + u.g + '-' + u.c]; if (!a) continue;
+      for (const [d, p] of a) if (fits(u, d, p, false, true)) { placeRaw(u, d, p); kept.add(x); break; }
+    }
+  }
+  for (const x of ctxs) {
+    if (kept.has(x)) continue;
+    const n = x.n, pinned = x.t.start >= 1 && x.t.start <= n, dpin = x.t.sd >= 1 && x.t.sd <= ND, step = n > 24 ? 2 : 1;
+    let best = null;
+    for (let off = dpin ? x.t.sd - 1 : 0; off < ND; off++) {
+      for (let s = pinned ? x.t.start - 1 : 0; s < n; s += step) {
+        const r = tryVariant(x, off, s);
+        if (!best || r.score < best.score) { best = r; best.off = off; best.s = s; }
+        if (pinned) break;
+      }
+      if (dpin) break;
+    }
+    rows[x.t.id].off = best.off; rows[x.t.id].s = best.s;   // 고른 시작 요일과 시작 반(화면에서 밀기의 기준)
+    x.units.forEach((u, i) => { if (u.d < 0 && best.pos[i][0] >= 0) placeRaw(u, best.pos[i][0], best.pos[i][1]); });
   }
 
   // 3. 못 넣은 수업은 다른 수업을 비켜 가며 자리를 찾는다(다른 줄의 수업도 옮긴다)
@@ -407,6 +440,11 @@ function generate(S0) {
         if (have > e) W(`${g}학년 ${s.name}: 전담·강사·고정 칸에 들어간 시수(${have})가 편성 시수(${e})보다 많습니다.`);
         else if (e > have) need.push({ s, n: e - have, dc, pc });
       }
+      if (base) for (let d = 0; d < ND; d++) for (const p of [...free[d]]) {
+        const v = base[key(g, c, d, p)]; if (!v || v.includes('|')) continue;
+        const it = need.find(x => x.s.id === v && x.n > 0); if (!it) continue;
+        grid[key(g, c, d, p)] = { s: v }; free[d].splice(free[d].indexOf(p), 1); it.n--; it.dc[d]++; it.pc[p]++;
+      }
       // 남는 칸(여유)은 하루의 끝 교시부터, 요일에 고르게 둔다
       let extra = free.reduce((a, f) => a + f.length, 0) - need.reduce((a, x) => a + x.n, 0);
       const kept = [0, 0, 0, 0, 0];
@@ -471,6 +509,7 @@ function generate(S0) {
     info.placed = cs.length; for (const [, , d] of cs) info.perDay[d]++;
     const cl = classesOf(S, t), idx = new Map(cl.map(([g, c], i) => [g + '-' + c, i])), n = cl.length;
     cs.sort((a, b) => a[2] - b[2] || a[3] - b[3]);
+    if (cs.length) info.first = { d: cs[0][2], p: cs[0][3], idx: idx.get(cs[0][0] + '-' + cs[0][1]) ?? 0 };
     const vis = cs.filter((x, i) => !(i && cs[i - 1][0] === x[0] && cs[i - 1][1] === x[1] && cs[i - 1][2] === x[2] && cs[i - 1][3] === x[3] - 1));
     if (vis.length < 2 || n < 2) continue;
     let best = Infinity;
@@ -487,6 +526,54 @@ function generate(S0) {
   return { grid, warn, bad, rows, spare, unplaced: unplaced.map(u => ({ t: u.t.id, g: u.g, c: u.c, len: u.len })) };
 }
 
-const TT = { DAYS, ND, P, G, NCOL, key, uid, int, kc, sample, normalize, parseCls, classesOf, rowHours, roomOf, resKeys, eff, slots, generate };
+// 배치 결과를 '지난 배치'로 저장할 모양으로 줄인다. { 칸: '과목' 또는 '과목|줄' }
+function baseOf(plan) {
+  const out = {};
+  for (const [k, v] of Object.entries(plan.grid)) if (v.s) out[k] = v.t ? v.s + '|' + v.t : v.s;
+  return out;
+}
+
+/* ---------- 빈 곳 찾기 ---------- */
+// 수업 한 시간을 새로 넣을 수 있는 자리인지 학급 칸마다 판정한다.
+// q = { t: 줄 id 또는 null(담임·외부), r: 특별실 id('' 없음, undefined 줄에 정해 둔 대로), classes: [[학년, 반], ...] 또는 null(전체),
+//       swap: 그 칸에 있던 수업과 맞바꾸는 경우(그 칸의 수업은 따지지 않는다) }
+// 결과: { 'g-c-d-p': { lv: 'ok' 바로 가능 | 'move' 다른 수업을 옮기면 가능 | 'no' 불가, why: 이유 } }
+function findSlots(S, plan, q) {
+  const row = id => (S.teachers || []).find(x => x.id === id);
+  const t = q.t ? row(q.t) || null : null, res = resKeys(S, t, q.r);
+  const occ = {};   // 자원 → 요일·교시 → 쓰고 있는 학급 칸
+  for (const [k, v] of Object.entries(plan.grid)) {
+    if (!v.s) continue;
+    const [, , d, p] = k.split('-').map(Number);
+    for (const r of resKeys(S, v.t ? row(v.t) : null, v.r || '')) (occ[r] ||= {})[d * P + p] = k;
+  }
+  const memo = pr => pr.memo ? ', ' + pr.memo : '';
+  const out = {}, list = [];
+  if (q.classes) list.push(...q.classes); else for (let g = 1; g <= G; g++) for (let c = 1; c <= S.classes[g - 1]; c++) list.push([g, c]);
+  for (const [g, c] of list) for (let d = 0; d < ND; d++) for (let p = 0; p < (S.periods[g - 1]?.[d] || 0); p++) {
+    if (c > S.classes[g - 1]) continue;
+    const k = key(g, c, d, p), v = plan.grid[k], pr = S.protect?.[k];
+    const no = why => { out[k] = { lv: 'no', why }; };
+    if (t && pr?.lv === 'hard') { no('보호 시간(절대 넣지 않기' + memo(pr) + ')'); continue; }
+    if (v?.m && !q.swap) { no('직접 고정한 칸'); continue; }
+    if (t && v?.t === t.id) { no('이미 ' + t.name + ' 수업이 있는 칸'); continue; }
+    if (t && Array.isArray(t.days) && t.days[d] === false) { no(t.name + ': 수업 요일이 아님'); continue; }
+    const moves = []; let stop = '';
+    for (const r of res) {
+      const k2 = occ[r]?.[d * P + p]; if (!k2 || k2 === k) continue;
+      const [g2, c2] = k2.split('-');
+      const txt = r[0] === 'p' ? `${r.slice(2)} 선생님이 그 시간에 ${g2}-${c2} 수업` : `${g2}-${c2} 학급이 그 시간에 ${r[0] === 'r' ? roomOf(S, r.slice(2)).name : row(r.slice(2))?.name || '특별실'} 사용`;
+      if (plan.grid[k2].m) { stop = txt + '(고정한 칸)'; break; }
+      moves.push(txt + '(옮겨야 함)');
+    }
+    if (stop) { no(stop); continue; }
+    if (v?.t && !q.swap) moves.push(`이 칸의 ${row(v.t)?.name || '전담'} 수업을 다른 시간으로 옮겨야 함`);
+    if (t && pr?.lv === 'soft') moves.push('보호 시간(가능하면 피하기' + memo(pr) + ')');
+    out[k] = moves.length ? { lv: 'move', why: moves.join(' · ') } : { lv: 'ok', why: v?.s ? '담임 수업 시간' : '비어 있는 칸' };
+  }
+  return out;
+}
+
+const TT = { DAYS, ND, P, G, NCOL, key, uid, int, kc, sample, normalize, parseCls, classesOf, rowHours, roomOf, resKeys, eff, slots, generate, baseOf, findSlots };
 if (typeof module !== 'undefined' && module.exports) module.exports = TT; else root.TT = TT;
 })(typeof window !== 'undefined' ? window : globalThis);

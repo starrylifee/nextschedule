@@ -4,10 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>전담 시간표 설계</title>
+<meta name="author" content="서울 가동초 백인규, 서울 신답초 정용석">
 <meta name="description" content="초등학교 전담·협력강사·특별실 시간표를 한 화면에서 짜는 도구">
+<meta property="og:title" content="전담 시간표 설계">
+<meta property="og:description" content="전담·협력강사·특별실 시간표를 계단식으로 자동 배치하고, 미리 보며 옮기고 맞바꿉니다.">
+<meta property="og:image" content="https://nexttimetable.vercel.app/og.png">
+<meta property="og:url" content="https://nexttimetable.vercel.app/">
+<meta property="og:type" content="website">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="ko_KR">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1E3A5F">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
-<link rel="stylesheet" href="css/app.css?v=20261204c">
+<link rel="stylesheet" href="css/app.css?v=20261204d">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
 </head>
 <body>
@@ -24,12 +38,13 @@
 </header>
 <main id="view"></main>
 <aside id="drawer" class="drawer" aria-label="자세히" hidden></aside>
-<footer class="credit">만든 사람 · 서울 가동초 백인규, 서울 신답초 정용석 <span class="noprint">· 백인규 선생님의 <a href="https://github.com/Ingyu87/school-schedule">스마트 스케줄러</a>에서 출발했습니다.</span></footer>
+<footer class="credit"><span class="who">만든 사람 · 서울 가동초 백인규, 서울 신답초 정용석 <span class="noprint">· 백인규 선생님의 <a href="https://github.com/Ingyu87/school-schedule">스마트 스케줄러</a>에서 출발했습니다.</span></span>
+  <nav class="noprint" aria-label="앱 운영 정보" data-apptteul-footer="nexttimetable"><span><a href="https://apptteul.vercel.app/" target="_blank" rel="noopener noreferrer">앱뜰</a>의 교육용 앱</span><a href="https://apptteul.vercel.app/policies/nexttimetable/privacy" target="_blank" rel="noopener noreferrer">개인정보 처리방침</a><a href="https://apptteul.vercel.app/policies/nexttimetable/terms" target="_blank" rel="noopener noreferrer">이용약관</a></nav></footer>
 
 <dialog id="dlg"></dialog>
 <input type="file" id="file" accept=".json,application/json" hidden>
 
-<script src="js/engine.js?v=20261204c"></script>
-<script src="js/app.js?v=20261204c"></script>
+<script src="js/engine.js?v=20261204d"></script>
+<script src="js/app.js?v=20261204d"></script>
 </body>
 </html>

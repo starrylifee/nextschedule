@@ -77,8 +77,11 @@ body.drawer-open main { margin-right: 26rem; }
 .status.move { border-left-color: var(--warn-line); } .status.move .txt { color: var(--warn); font-weight: 600; }
 .status.no, .status.bad { border-left-color: var(--bad); } .status.no .txt, .status.bad .txt { color: var(--bad); font-weight: 600; }
 .status .acts { display: flex; gap: .3rem; flex-wrap: wrap; }
-.credit { flex: none; padding: 0 1.25rem .35rem; color: var(--ink-3); font-size: .78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.credit a { color: inherit; }
+.credit { flex: none; display: flex; align-items: center; gap: .25rem 1.5rem; padding: 0 1.25rem .35rem; color: var(--ink-3); font-size: .78rem; white-space: nowrap; }
+.credit .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.credit nav { margin-left: auto; display: flex; gap: 1em; flex: none; }
+.credit a { color: inherit; text-decoration: underline; text-underline-offset: .16em; }
+body.drawer-open .credit { margin-right: 26rem; }
 .pane { flex: 1; min-height: 0; overflow: auto; }
 .pane.pad { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 1rem 1.1rem; }
 .note { color: var(--ink-2); font-size: .9rem; margin: .6rem 0 0; max-width: 62rem; }

@@ -21,6 +21,7 @@ function resetPick() { sel = null; mv = null; hover = null; }
 function loadState(data) {
   const s = TT.normalize(data);
   if (!s) return false;
+  if (s.sample) s.periods = TT.sample().periods;   // 예시 그대로인 데이터는 새 기본 교시로 맞춘다
   state = s; focusT = null; resetPick(); drawer = { kind: '', k: '' };
   return true;
 }
@@ -810,6 +811,7 @@ async function wizStart(confirm) {
     '새로 설정하기', '취소')) return;
   const d = JSON.parse(JSON.stringify(state));
   Object.assign(d, { teachers: [], fixed: {}, protect: {}, sample: false, hold: false }); delete d.base;
+  if (state.sample) { const s0 = TT.sample(); Object.assign(d, { classes: s0.classes, periods: s0.periods, lunch: s0.lunch }); }   // 예시 상태면 학교 기본값에서 시작
   W = { i: 0, d, msg: '', ok: false };
   closeMenu(false); wizShow(); if (!wz.open) wz.showModal(); wizFocus();
 }

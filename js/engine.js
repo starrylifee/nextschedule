@@ -25,7 +25,7 @@ function sample() {
   return {
     v: 2, sample: true, savedAt: 0,
     classes: [6,6,6,6,6,6],
-    periods: [[5,5,4,5,4],[5,5,4,5,5],[5,6,5,6,5],[5,6,5,6,5],[6,6,6,6,6],[6,6,6,6,6]],
+    periods: [[4,5,4,5,5],[4,5,4,5,5],[5,6,4,6,5],[5,6,4,6,5],[6,6,5,6,6],[6,6,5,6,6]], // 수업시수계산기(nextyear) 기본값과 같음
     lunch: [4,4,4,4,4,4],
     subjects: subs, hours, delta,
     rooms: [{ id: 'r_sci1', name: '과학실1' }, { id: 'r_sci2', name: '과학실2' }, { id: 'r_gym', name: '체육관' }],

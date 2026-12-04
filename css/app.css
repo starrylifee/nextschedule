@@ -353,3 +353,15 @@ dialog .row { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 
 .msgs .fixes { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .45rem; }
 .msgs .fixes .btn { background: var(--surface); }
 @media (prefers-reduced-motion: reduce) { .mx td.hl2 { animation: none; } }
+/* 설정: 자세히 접기, 학급·교시 표 */
+.grid.rows td small { font-weight: 700; }
+.grid tr.adv td { background: var(--soft); border-bottom: 2px solid var(--line-strong); padding: .5rem .8rem; text-align: left; }
+.advbox { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .6rem 1.2rem; }
+.advbox > label, .advdays { display: flex; flex-direction: column; gap: .2rem; font-size: .8rem; font-weight: 700; color: var(--ink-2); }
+.advdays .days { font-weight: 500; color: var(--ink); font-size: .92rem; padding: .2rem 0; }
+.advbox > .muted { margin-left: auto; font-size: .85rem; }
+.grid.cls { font-size: 1.02rem; }
+.grid.cls tbody th { text-align: left; font-weight: 700; color: var(--ink-2); padding-right: 1rem; }
+.grid.cls th small { font-weight: 500; font-size: .75rem; color: var(--ink-3); }
+.grid.cls .d0 { border-left: 1px solid var(--line-strong); }
+.grid.cls td[data-o] { font-weight: 700; color: var(--accent); }

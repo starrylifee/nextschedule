@@ -469,7 +469,7 @@ function generate(S0, fresh) {
     if (bd >= 0) notes[o.i].fixes.push({ type: 'period', grades: gs, d: bd, to: bm + 1, label: `${gs.join('·')}학년 ${DAYS[bd]}요일을 ${bm + 1}교시로 늘리기` });
     const u = fm[0], t = u ? u.t : [...o.ts].sort((a, b) => classesOf(S, b).length - classesOf(S, a).length)[0];
     const last = u ? [u.g, u.c] : t && classesOf(S, t).slice(-1)[0];
-    if (t && last && classesOf(S, t).length > 1) notes[o.i].fixes.push({ type: 'split', t: t.id, g: last[0], c: last[1], label: `${t.name}에서 ${last[0]}-${last[1]}반을 떼어 다른 선생님 줄로` });
+    if (t && last && classesOf(S, t).length > 1) notes[o.i].fixes.push({ type: 'split', t: t.id, g: last[0], c: last[1], label: `${t.name}에서 ${last[0]}-${last[1]}반을 떼어 다른 선생님에게` });
   }
 
   // 4. 담임 수업으로 나머지 채우기. 학급마다 다르게 나오도록 학급 번호로 만든 난수를 쓴다.

@@ -828,7 +828,7 @@ function wizShow() {
   else if (i === 2) body = `<h2>전담 선생님과 강사</h2><p>과목, 학년, 학급당 주 시간을 한 줄로 적고 Enter를 누르세요. 다 적었으면 빈칸에서 Enter를 누르면 다음으로 넘어갑니다.</p>
     <div class="wz-add"><input type="text" id="wzQ" placeholder="예: 영어 34 2" aria-label="전담 추가"><button class="btn primary" data-w="add">추가</button></div>
     <p class="wz-msg${W.ok ? ' ok' : ''}" role="status">${esc(W.msg)}</p>
-    <ul class="wz-list">${d.teachers.map(t => `<li><span class="sw ${kc(t)}" style="${tcol(t)}"></span><b>${esc(t.name)}</b>${esc(wzSubj(d, t.subj))} · ${t.grades.join('·')}학년 · 학급당 주 ${t.h}시간${kc(t) === 'co' ? ' · 협력강사' : ''}<button class="btn x" data-w="del" data-t="${t.id}" aria-label="${esc(t.name)} 빼기">×</button></li>`).join('') || '<li class="muted">아직 없습니다. 위 칸에 적거나 아래 예시를 눌러 보세요.</li>'}</ul>
+    <ul class="wz-list">${d.teachers.map(t => W.edit === t.id ? wizEditRow(d, t) : `<li class="wz-item" data-w="edit" data-t="${t.id}" tabindex="0" title="눌러서 고치기"><span class="sw ${kc(t)}" style="${tcol(t)}"></span><b>${esc(t.name)}</b>${esc(wzSubj(d, t.subj))} · ${t.grades.join('·')}학년 · 학급당 주 ${t.h}시간${t.cls ? ' · ' + esc(t.cls) + '반' : ''}${kc(t) === 'co' ? ' · 협력강사' : kc(t) === 'fac' ? ' · 담임 수업(특별실)' : ''}<span class="wz-hint">고치기</span><button class="btn x" data-w="del" data-t="${t.id}" aria-label="${esc(t.name)} 빼기">×</button></li>`).join('') || '<li class="muted">아직 없습니다. 위 칸에 적거나 아래 예시를 눌러 보세요.</li>'}</ul>
     <div class="wz-ex">예시 넣기 ${['영어 34 2', '영어 56 3', '과학 34 3', '과학 56 3', '체육 56 2', '체육 34 1 협력'].map(x => `<button data-w="ex" data-v="${x}">${x}</button>`).join('')}</div>`;
   else {
     const p = TT.generate(d), rows = Object.values(p.rows);
@@ -844,7 +844,30 @@ function wizShow() {
     <div class="g-foot"><button class="btn" data-w="cancel">닫기</button><span class="g-dots"></span>
       <button class="btn" data-w="prev" ${i ? '' : 'disabled'}>이전</button><button class="btn primary" data-w="next">${i === 3 ? '시작하기' : '다음 →'}</button></div></div>`;
 }
-function wizFocus() { (wz.querySelector('#wzQ') || wz.querySelector('.wz-body input') || wz.querySelector('[data-w=next]')).focus(); }
+function wizEditRow(d, t) {
+  const opt = (v, txt, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(txt)}</option>`;
+  return `<li class="wz-edit" data-id="${t.id}"><span class="sw ${kc(t)}" style="${tcol(t)}"></span>
+    <label>이름<input type="text" data-e="name" value="${esc(t.name)}" maxlength="20"></label>
+    <label>구분<select data-e="kind">${opt('jd', '전담', kc(t))}${opt('co', '협력강사', kc(t))}${opt('fac', '담임 수업(특별실)', kc(t))}</select></label>
+    <label>과목<select data-e="subj">${d.subjects.map(s => opt(s.id, s.name, t.subj)).join('')}</select></label>
+    <label>학년<input type="text" class="gr" inputmode="numeric" data-e="grades" value="${t.grades.join('')}" placeholder="34"></label>
+    <label>학급당 주<input type="number" class="n" min="0" max="6" data-e="h" value="${t.h}"></label>
+    <label>담당 반<input type="text" class="cs" data-e="cls" value="${esc(t.cls)}" placeholder="전체"></label>
+    <span class="wz-eb"><button class="btn small primary" data-w="save">저장</button><button class="btn small" data-w="unedit">취소</button></span></li>`;
+}
+// 고치던 줄을 저장한다. 바꿀 것이 없거나 고치는 줄이 없으면 true
+function wizSave() {
+  const li = wz.querySelector('.wz-edit'), t = li && W.d.teachers.find(x => x.id === li.dataset.id);
+  if (!t) { W.edit = null; return true; }
+  const v = k => li.querySelector(`[data-e="${k}"]`).value, grades = parseGrades(v('grades'));
+  if (!grades.length) { W.msg = '학년을 적어 주세요. 예: 34'; W.ok = false; wizShow(); li && wz.querySelector('[data-e="grades"]')?.focus(); return false; }
+  t.name = v('name').trim().slice(0, 20) || t.name; t.kind = ['jd', 'co', 'fac'].includes(v('kind')) ? v('kind') : 'jd';
+  if (W.d.subjects.some(s => s.id === v('subj'))) t.subj = v('subj');
+  t.grades = grades; t.h = TT.int(v('h'), 0, 6, t.h); t.cls = v('cls').replace(/[^\d,~\- ]/g, '').trim().slice(0, 30);
+  W.edit = null; W.msg = `${t.name} 줄을 고쳤습니다.`; W.ok = true;
+  return true;
+}
+function wizFocus() { (wz.querySelector('.wz-edit input') || wz.querySelector('#wzQ') || wz.querySelector('.wz-body input') || wz.querySelector('[data-w=next]')).focus(); }
 function wizAdd(txt) {
   const keep = state; let r;
   state = W.d; try { r = parseQuick(txt); } finally { state = keep; }
@@ -854,6 +877,7 @@ function wizAdd(txt) {
   return typeof r !== 'string';
 }
 function wizGo(n) {
+  if (W.edit && !wizSave()) return;
   if (n > 0 && W.i === 2) { const q = $('#wzQ'); if (q && q.value.trim() && !wizAdd(q.value)) return; }
   if (n > 0 && W.i === 3) return wizFinish();
   W.i = Math.max(0, Math.min(3, W.i + n)); W.msg = ''; wizShow(); wizFocus();
@@ -880,15 +904,23 @@ wz.addEventListener('click', e => {
   else if (w === 'cancel') { W = null; wz.close(); }
   else if (w === 'add') { const q = $('#wzQ'); if (q.value.trim()) wizAdd(q.value); else q.focus(); }
   else if (w === 'ex') wizAdd(b.dataset.v);
-  else if (w === 'del') { W.d.teachers = W.d.teachers.filter(t => t.id !== b.dataset.t); W.msg = ''; wizShow(); wizFocus(); }
+  else if (w === 'del') { W.d.teachers = W.d.teachers.filter(t => t.id !== b.dataset.t); if (W.edit === b.dataset.t) W.edit = null; W.msg = ''; wizShow(); wizFocus(); }
+  else if (w === 'edit') { if (W.edit && !wizSave()) return; W.edit = b.dataset.t; W.msg = ''; wizShow(); wizFocus(); }
+  else if (w === 'save') { if (wizSave()) { wizShow(); wizFocus(); } }
+  else if (w === 'unedit') { W.edit = null; W.msg = ''; wizShow(); wizFocus(); }
 });
 wz.addEventListener('keydown', e => {
-  if (e.key !== 'Enter' || e.isComposing || !W) return;
+  if (!W || e.isComposing) return;
   const el = e.target;
-  if (el.id === 'wzQ') { e.preventDefault(); if (el.value.trim()) wizAdd(el.value); else wizGo(1); }
+  if (e.key === 'Escape' && W.edit) { e.preventDefault(); W.edit = null; W.msg = ''; wizShow(); wizFocus(); return; }
+  if (e.key !== 'Enter') return;
+  if (el.closest('.wz-edit') && el.tagName !== 'BUTTON') { e.preventDefault(); if (wizSave()) { wizShow(); wizFocus(); } }
+  else if (el.classList.contains('wz-item')) { e.preventDefault(); el.click(); }
+  else if (el.id === 'wzQ') { e.preventDefault(); if (el.value.trim()) wizAdd(el.value); else wizGo(1); }
   else if (el.tagName === 'INPUT') { e.preventDefault(); wizGo(1); }
 });
 wz.addEventListener('close', () => { W = null; });
+wz.addEventListener('cancel', e => { if (W && W.edit) e.preventDefault(); });   // 고치는 중 Esc는 고치기만 취소
 
 /* ---------- 표 내보내기 ---------- */
 function matrixRows() {

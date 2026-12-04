@@ -335,3 +335,12 @@ dialog .row { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 
 .wz-per th small { font-weight: 500; font-size: .75rem; color: var(--ink-3); }
 .wz-per td.wz-tot { font-weight: 700; color: var(--accent); font-size: 1.1rem; }
 .wz-per td:nth-last-child(2) { border-left: 1px solid var(--line); }
+.wz-item { cursor: pointer; }
+.wz-item:hover, .wz-item:focus-visible { background: var(--accent-bg); border-color: #C8D3E1; outline: none; }
+.wz-hint { margin-left: auto; font-size: .82rem; color: var(--ink-3); }
+.wz-item:hover .wz-hint, .wz-item:focus-visible .wz-hint { color: var(--accent); font-weight: 700; }
+.wz-list li.wz-edit { flex-wrap: wrap; gap: .5rem .7rem; background: var(--surface); border: 2px solid var(--accent); }
+.wz-edit label { display: flex; flex-direction: column; gap: .15rem; font-size: .78rem; font-weight: 700; color: var(--ink-2); }
+.wz-edit input[data-e="name"] { width: 7rem; }
+.wz-eb { margin-left: auto; display: flex; gap: .3rem; align-self: flex-end; }
+.wz-list li.wz-item .btn.x { margin-left: .2rem; }

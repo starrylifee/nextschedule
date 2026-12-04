@@ -412,7 +412,7 @@ function generate(S0, fresh) {
   for (const t of splitRows) W(`${t.name}: 2시간 연속으로 넣을 자리가 모자라 일부 학급은 한 시간씩 나눠 넣었습니다.`);
   for (const u of live) if (u.d >= 0) for (let i = 0; i < u.len; i++) {
     const k = key(u.g, u.c, u.d, u.p + i);
-    if (prot(k) === 'soft') W(`${u.g}학년 ${u.c}반 ${DAYS[u.d]}요일 ${u.p + i + 1}교시: 다른 자리가 없어 보호 시간에 ${u.t.name} 수업이 들어갔습니다.`);
+    if (prot(k) === 'soft') W(`${u.g}학년 ${u.c}반 ${DAYS[u.d]}요일 ${u.p + i + 1}교시: 다른 자리가 없어 비워 둘 시간에 ${u.t.name} 수업이 들어갔습니다.`);
   }
   const unplaced = live.filter(u => u.d < 0);
   for (const x of ctxs) {
@@ -554,7 +554,7 @@ function findSlots(S, plan, q) {
     if (c > S.classes[g - 1]) continue;
     const k = key(g, c, d, p), v = plan.grid[k], pr = S.protect?.[k];
     const no = why => { out[k] = { lv: 'no', why }; };
-    if (t && pr?.lv === 'hard') { no('보호 시간(절대 넣지 않기' + memo(pr) + ')'); continue; }
+    if (t && pr?.lv === 'hard') { no('비워 둘 시간(절대 넣지 않기' + memo(pr) + ')'); continue; }
     if (v?.m && !q.swap) { no('직접 고정한 칸'); continue; }
     if (t && v?.t === t.id) { no('이미 ' + t.name + ' 수업이 있는 칸'); continue; }
     if (t && Array.isArray(t.days) && t.days[d] === false) { no(t.name + ': 수업 요일이 아님'); continue; }
@@ -568,7 +568,7 @@ function findSlots(S, plan, q) {
     }
     if (stop) { no(stop); continue; }
     if (v?.t && !q.swap) moves.push(`이 칸의 ${row(v.t)?.name || '전담'} 수업을 다른 시간으로 옮겨야 함`);
-    if (t && pr?.lv === 'soft') moves.push('보호 시간(가능하면 피하기' + memo(pr) + ')');
+    if (t && pr?.lv === 'soft') moves.push('비워 둘 시간(가능하면 피하기' + memo(pr) + ')');
     out[k] = moves.length ? { lv: 'move', why: moves.join(' · ') } : { lv: 'ok', why: v?.s ? '담임 수업 시간' : '비어 있는 칸' };
   }
   return out;

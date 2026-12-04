@@ -736,6 +736,158 @@ function saveCell(auto) {
   renderStatus(); $(`#view td[data-k="${k}"]`)?.focus({ preventScroll: true });
 }
 
+/* ---------- 사용법 안내 (움직이는 그림을 넘겨 보기) ---------- */
+const GK = 'elem-timetable-guide', gd = $('#guide');
+let gi = 0;
+function gGrid(rows, fn) {
+  let h = '<b></b><em style="grid-column:span 5">월</em><em style="grid-column:span 5">화</em>';
+  for (let r = 0; r < rows; r++) { h += `<b>3-${r + 1}</b>`; for (let c = 0; c < 10; c++) h += fn(r, c) || '<i></i>'; }
+  return `<div class="g-grid" style="--cols:10">${h}</div>`;
+}
+const CUR = '<svg class="g-cur c-menu" viewBox="0 0 24 24"><path d="M4 2l16 9.5-7 1.5 4 7.5-3 1.5-4-7.5L4 19z" fill="#fff" stroke="#1C1F23" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+const GUIDE = [
+  { t: '전담 시간표를 자동으로 짜 줍니다',
+    p: '전담·협력강사 수업을 반 차례대로 계단처럼 놓고, 나머지 칸은 담임 수업으로 채웁니다. 우리 학교 값만 넣으면 됩니다.',
+    art: () => gGrid(6, (r, c) => c === r ? `<i class="on g-pop" style="--i:${r}"></i>` : c === r + 4 ? `<i class="on g-pop" style="--i:${r + 6}"></i>` : '') },
+  { t: '① 우리 학교 정보 넣기',
+    p: '처음에는 위쪽의 "초기 설정"을 누르세요. 학년별 학급 수와 요일별 교시를 차례로 적으면 됩니다. 과목별 주당 시수는 설정 탭에서 확인합니다.',
+    art: () => `<div class="g-card"><h4>학급·교시</h4><div class="g-field">3학년 학급 수<span class="g-pop" style="--i:1">6</span></div><div class="g-field">월요일 교시<span class="g-pop" style="--i:5">5</span></div><div class="g-field">점심<span class="g-pop" style="--i:9">4교시 뒤</span></div></div>
+      <div class="g-card"><h4>주당 시수</h4><div class="g-field">국어<span class="g-pop" style="--i:13">6</span></div><div class="g-field">영어<span class="g-pop" style="--i:16">2</span></div><div class="g-field">과학<span class="g-pop" style="--i:19">3</span></div></div>` },
+  { t: '② 전담 선생님 추가',
+    p: '"영어 34 2"처럼 과목, 학년, 학급당 주 시간을 한 줄로 적고 Enter를 누르면 줄이 생기고 바로 배치됩니다.',
+    art: () => `<div class="g-col"><div class="g-input"><span class="tx">영어 34 2</span><span class="caret"></span></div><div class="g-keys"><span class="g-key k-enter">Enter ⏎</span></div><div class="g-row g-new"><i></i><b>영어1</b>영어 · 3·4학년 · 주 2시간</div></div>`
+      + gGrid(6, (r, c) => c === r || c === r + 4 ? `<i><u class="g-late" style="--i:${c}"></u></i>` : '') },
+  { t: '③ 칸을 누르면 할 일 메뉴',
+    p: '전체 화면에서 칸을 누르면 그 옆에 메뉴가 뜹니다. 고치기, 다른 칸과 바꾸기, 시간 옮기기, 비워 둘 시간 정하기를 고르면 됩니다.',
+    art: () => gGrid(6, (r, c) => r === 2 && c === 2 ? `<i class="on"><span class="g-rip r-menu"></span>${CUR}<div class="g-menu"><p>고치기</p><p class="hi">다른 칸과 바꾸기</p><p>영어1 시간 옮기기</p><p>비워 둘 시간으로 정하기</p></div></i>` : c === r || c === r + 4 ? '<i class="on"></i>' : '') },
+  { t: '④ 계단을 통째로 옮기기',
+    p: '메뉴에서 "시간 옮기기"를 고르고 칸에 마우스를 올리면 그 자리에서 시작하는 모습이 미리 보입니다. 방향키로 한 칸씩 밀고 Enter로 정합니다.',
+    art: () => gGrid(6, (r, c) => c === r ? '<i class="pv mv"></i>' : (c + r) % 7 === 3 ? '<i class="on2"></i>' : '')
+      + `<div class="g-col"><div class="g-keys"><span class="g-key k-right">→</span>시작 반 바꾸기</div><div class="g-keys"><span class="g-key">↑</span><span class="g-key">↓</span>시작 시간 바꾸기</div><div class="g-keys"><span class="g-key">R</span>순서 뒤집기 (54321)</div><div class="g-keys"><span class="g-key">Enter</span>이대로 정하기</div></div>` },
+  { t: '⑤ 비워 둘 시간과 되돌리기',
+    p: '통합학급처럼 전담 수업을 넣지 않을 칸은 "비워 둘 시간"으로 정하면 수업이 비켜 갑니다. 잘못 바꿨으면 Ctrl+Z로 되돌립니다. 바꾼 내용은 자동으로 저장됩니다.',
+    art: () => gGrid(6, (r, c) => r === 2 && c === 2 ? '<i><s class="hz"></s><u class="dodge"></u><span class="g-note hz" style="left:-1.2rem;top:-1.5rem">통합학급</span></i>' : c === r || c === r + 4 ? '<i class="on"></i>' : '')
+      + '<div class="g-col"><div class="g-keys"><span class="g-key k-undo">Ctrl</span>+<span class="g-key k-undo">Z</span>되돌리기</div><span class="g-chip save">✓ 자동 저장됨</span></div>' },
+  { t: '⑥ 나눠 보고 내보내기',
+    p: '교사별·학급별·특별실별 탭에서 각자의 시간표를 보고, 엑셀 파일이나 인쇄로 내보냅니다. 이 안내는 위쪽 "사용법"에서 다시 볼 수 있습니다.',
+    art: () => '<div><div class="g-tabs"><span>전체</span><span>교사별</span><span>학급별</span><span>특별실별</span><b></b></div><div class="g-mini"><div></div><div></div><div></div></div></div><div class="g-col"><span class="btn">엑셀 파일</span><span class="btn">인쇄</span></div>' },
+];
+function guideShow(i) {
+  gi = Math.max(0, Math.min(GUIDE.length - 1, i));
+  const g = GUIDE[gi], last = gi === GUIDE.length - 1;
+  gd.innerHTML = `<div class="g-in"><div class="g-art" aria-hidden="true">${g.art()}</div>
+    <div class="g-txt"><p class="g-step">${gi + 1} / ${GUIDE.length}</p><h2 id="gTitle">${esc(g.t)}</h2><p>${esc(g.p)}</p></div>
+    <div class="g-foot">${last ? '<button class="btn" data-g="skip">예시로 둘러보기</button>' : '<button class="btn" data-g="skip">건너뛰기</button>'}
+      <span class="g-dots">${GUIDE.map((_, j) => `<button data-g="${j}" aria-label="${j + 1}번째 장" aria-current="${j === gi}"></button>`).join('')}</span>
+      <button class="btn" data-g="prev" ${gi ? '' : 'disabled'}>이전</button>
+      <button class="btn primary" data-g="${last ? 'wizard' : 'next'}">${last ? '초기 설정 시작' : '다음 →'}</button></div></div>`;
+  gd.querySelector('.g-foot .primary').focus();
+}
+function guideOpen(i = 0) { closeMenu(false); if (!gd.open) gd.showModal(); guideShow(i); }
+gd.addEventListener('close', () => { try { localStorage.setItem(GK, '1'); } catch {} });
+gd.addEventListener('click', e => {
+  const b = e.target.closest('[data-g]');
+  if (!b) { if (e.target === gd) gd.close(); return; }
+  const a = b.dataset.g;
+  if (a === 'next') guideShow(gi + 1);
+  else if (a === 'prev') guideShow(gi - 1);
+  else if (a === 'skip') gd.close();
+  else if (a === 'wizard') { gd.close(); wizStart(true); }
+  else guideShow(+a);
+});
+gd.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') { e.preventDefault(); guideShow(gi + 1); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); guideShow(gi - 1); }
+});
+
+/* ---------- 초기 설정 (학급 수 → 교시 → 전담 → 확인) ---------- */
+const wz = $('#wiz'), WSTEPS = ['학급 수', '교시', '전담 선생님', '확인'];
+let W = null;
+async function wizStart(confirm) {
+  const blank = state.sample && !Object.keys(state.fixed).length && !Object.keys(state.protect).length;
+  if (confirm && !blank && !await ask('처음부터 다시 설정할까요?',
+    '학급 수, 교시, 전담 선생님을 차례로 새로 입력합니다. 지금 시간표의 수업 줄, 직접 고친 칸, 비워 둘 시간은 모두 지워집니다. 주당 시수와 특별실은 그대로 둡니다. 마친 뒤에도 되돌리기(Ctrl+Z)로 지금 상태로 돌아올 수 있습니다.',
+    '새로 설정하기', '취소')) return;
+  const d = JSON.parse(JSON.stringify(state));
+  Object.assign(d, { teachers: [], fixed: {}, protect: {}, sample: false, hold: false }); delete d.base;
+  W = { i: 0, d, msg: '', ok: false };
+  closeMenu(false); wizShow(); if (!wz.open) wz.showModal(); wizFocus();
+}
+const wzSubj = (d, id) => (d.subjects.find(s => s.id === id) || {}).name || '과목 없음';
+function wizShow() {
+  const { i, d } = W;
+  let body;
+  if (i === 0) body = `<h2>학년별 학급 수</h2><p>학년마다 반이 몇 개인지 적어 주세요. 없는 학년은 0으로 둡니다.</p>
+    <div class="wz-cls">${d.classes.map((n, g) => `<label>${g + 1}학년<input class="wz-n" type="number" min="0" max="20" data-w="cls" data-g="${g}" value="${n}"></label>`).join('')}</div>`;
+  else if (i === 1) body = `<h2>요일별 교시 수</h2><p>학년마다 요일별로 몇 교시까지 하는지 적고, 점심이 몇 교시 뒤인지 정해 주세요.</p>
+    <table class="wz-per"><thead><tr><th></th>${gradeHead()}</tr></thead><tbody>
+    ${DAYS.map((dn, di) => `<tr><td>${dn}요일</td>${d.periods.map((r, g) => `<td><input type="number" min="0" max="${P}" data-w="per" data-g="${g}" data-d="${di}" value="${r[di]}" aria-label="${g + 1}학년 ${dn}요일"></td>`).join('')}</tr>`).join('')}
+    <tr><td>점심(몇 교시 뒤)</td>${d.lunch.map((n, g) => `<td><input type="number" min="1" max="${P}" data-w="lun" data-g="${g}" value="${n}" aria-label="${g + 1}학년 점심"></td>`).join('')}</tr></tbody></table>`;
+  else if (i === 2) body = `<h2>전담 선생님과 강사</h2><p>과목, 학년, 학급당 주 시간을 한 줄로 적고 Enter를 누르세요. 다 적었으면 빈칸에서 Enter를 누르면 다음으로 넘어갑니다.</p>
+    <div class="wz-add"><input type="text" id="wzQ" placeholder="예: 영어 34 2" aria-label="전담 추가"><button class="btn primary" data-w="add">추가</button></div>
+    <p class="wz-msg${W.ok ? ' ok' : ''}" role="status">${esc(W.msg)}</p>
+    <ul class="wz-list">${d.teachers.map(t => `<li><span class="sw ${kc(t)}" style="${tcol(t)}"></span><b>${esc(t.name)}</b>${esc(wzSubj(d, t.subj))} · ${t.grades.join('·')}학년 · 학급당 주 ${t.h}시간${kc(t) === 'co' ? ' · 협력강사' : ''}<button class="btn x" data-w="del" data-t="${t.id}" aria-label="${esc(t.name)} 빼기">×</button></li>`).join('') || '<li class="muted">아직 없습니다. 위 칸에 적거나 아래 예시를 눌러 보세요.</li>'}</ul>
+    <div class="wz-ex">예시 넣기 ${['영어 34 2', '영어 56 3', '과학 34 3', '과학 56 3', '체육 56 2', '체육 34 1 협력'].map(x => `<button data-w="ex" data-v="${x}">${x}</button>`).join('')}</div>`;
+  else {
+    const p = TT.generate(d), rows = Object.values(p.rows);
+    const want = rows.reduce((a, r) => a + r.want, 0), lack = rows.reduce((a, r) => a + Math.max(0, r.want - r.placed), 0);
+    body = `<h2>이대로 시작할까요?</h2><p>"시작하기"를 누르면 바로 자동 배치합니다. 주당 시수와 특별실은 지금 값 그대로 쓰며, 설정 탭에서 언제든 바꿀 수 있습니다.</p>
+      <div class="wz-sum"><div>학급<b>${d.classes.reduce((a, n) => a + n, 0)}개</b></div><div>전담·강사 줄<b>${d.teachers.length}개</b></div><div>넣을 수업<b>주 ${want}시간</b></div></div>
+      ${!d.teachers.length ? '<p class="wz-msg">전담 선생님이 없으면 담임 수업만 채워집니다. 나중에 설정 탭에서 추가해도 됩니다.</p>'
+        : lack ? `<p class="wz-msg">자리가 모자라 넣지 못하는 수업이 있습니다: ${esc(d.teachers.filter(t => p.rows[t.id] && p.rows[t.id].placed < p.rows[t.id].want).map(t => `${t.name}(주 ${p.rows[t.id].want}시간 중 ${p.rows[t.id].want - p.rows[t.id].placed}시간)`).join(', '))}.
+            한 선생님이 맡기에 시간이 많으면, 같은 과목 줄을 하나 더 넣고 담당 반을 나누세요(설정 탭의 "담당 반"). 이전으로 돌아가 고쳐도 되고, 시작한 뒤 고쳐도 됩니다.</p>` : '<p class="wz-msg ok">모든 수업이 자리에 들어갑니다.</p>'}`;
+  }
+  wz.innerHTML = `<div class="g-in"><ol class="wz-steps">${WSTEPS.map((s, j) => `<li class="${j < i ? 'done' : ''}"${j === i ? ' aria-current="step"' : ''}>${j + 1}. ${s}</li>`).join('')}</ol>
+    <div class="wz-body">${body}</div>
+    <div class="g-foot"><button class="btn" data-w="cancel">닫기</button><span class="g-dots"></span>
+      <button class="btn" data-w="prev" ${i ? '' : 'disabled'}>이전</button><button class="btn primary" data-w="next">${i === 3 ? '시작하기' : '다음 →'}</button></div></div>`;
+}
+function wizFocus() { (wz.querySelector('#wzQ') || wz.querySelector('.wz-body input') || wz.querySelector('[data-w=next]')).focus(); }
+function wizAdd(txt) {
+  const keep = state; let r;
+  state = W.d; try { r = parseQuick(txt); } finally { state = keep; }
+  if (typeof r === 'string') { W.msg = r; W.ok = false; }
+  else { W.d.teachers.push(r); W.msg = `${r.name} 줄을 넣었습니다.`; W.ok = true; }
+  wizShow(); wizFocus();
+  return typeof r !== 'string';
+}
+function wizGo(n) {
+  if (n > 0 && W.i === 2) { const q = $('#wzQ'); if (q && q.value.trim() && !wizAdd(q.value)) return; }
+  if (n > 0 && W.i === 3) return wizFinish();
+  W.i = Math.max(0, Math.min(3, W.i + n)); W.msg = ''; wizShow(); wizFocus();
+}
+function wizFinish() {
+  const d = W.d; W = null; wz.close();
+  state = d; focusT = null; mode = 'edit'; resetPick(); drawer = { kind: '', k: '' }; quickMsg = '';
+  if (location.hash !== '#all') location.hash = '#all';
+  changed('fresh');
+  flash = { cls: 'ok', txt: '새로 설정해 배치했습니다. 칸을 누르면 고칠 수 있고, 되돌리기(Ctrl+Z)로 설정 전으로 돌아갈 수 있습니다.' };
+  renderStatus();
+}
+wz.addEventListener('input', e => {
+  const el = e.target, w = el.dataset.w, g = +el.dataset.g; if (!W || !w) return;
+  if (w === 'cls') W.d.classes[g] = TT.int(el.value, 0, 20, 0);
+  else if (w === 'per') W.d.periods[g][+el.dataset.d] = TT.int(el.value, 0, P, 0);
+  else if (w === 'lun') W.d.lunch[g] = TT.int(el.value, 1, P, 4);
+});
+wz.addEventListener('click', e => {
+  const b = e.target.closest('[data-w]'); if (!b || !W || b.tagName === 'INPUT') return;
+  const w = b.dataset.w;
+  if (w === 'next') wizGo(1);
+  else if (w === 'prev') wizGo(-1);
+  else if (w === 'cancel') { W = null; wz.close(); }
+  else if (w === 'add') { const q = $('#wzQ'); if (q.value.trim()) wizAdd(q.value); else q.focus(); }
+  else if (w === 'ex') wizAdd(b.dataset.v);
+  else if (w === 'del') { W.d.teachers = W.d.teachers.filter(t => t.id !== b.dataset.t); W.msg = ''; wizShow(); wizFocus(); }
+});
+wz.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing || !W) return;
+  const el = e.target;
+  if (el.id === 'wzQ') { e.preventDefault(); if (el.value.trim()) wizAdd(el.value); else wizGo(1); }
+  else if (el.tagName === 'INPUT') { e.preventDefault(); wizGo(1); }
+});
+wz.addEventListener('close', () => { W = null; });
+
 /* ---------- 표 내보내기 ---------- */
 function matrixRows() {
   const rows = [['학급', ...DAYS.flatMap(d => Array.from({ length: P }, (_, p) => d + (p + 1)))]];
@@ -865,6 +1017,8 @@ document.addEventListener('click', async e => {
   const a = b.dataset.act; flash = null; hover = null;
   if (inMenu) menuAct(a);
   else if (a === 'done') endTask();
+  else if (a === 'guide') guideOpen(0);
+  else if (a === 'wizard') wizStart(true);
   else if (a === 'toMove' || a === 'toFind') { const t = teacher(focusT); if (t) { mode = a === 'toMove' ? 'move' : 'find'; resetPick(); mvDir = t.dir; findCls = ''; drawer = { kind: '', k: '' }; render(); } }
   else if (a === 'focus') { focusT = b.dataset.t && focusT !== b.dataset.t ? b.dataset.t : null; mv = null; if (teacher(focusT)) mvDir = teacher(focusT).dir; render(); }
   else if (a === 'unsel') { sel = null; render(); }
@@ -923,7 +1077,7 @@ document.addEventListener('click', async e => {
   else if (a === 'refolder') reconnect();
 });
 document.addEventListener('keydown', e => {
-  if (dlg.open) return;
+  if (dlg.open || gd.open || wz.open) return;
   const el = e.target, tag = el.tagName, typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA', mod = e.ctrlKey || e.metaKey;
   if (mod && !e.altKey && !typing && (e.code === 'KeyZ' || e.code === 'KeyY')) {
     e.preventDefault();
@@ -994,6 +1148,8 @@ document.addEventListener('scroll', e => { if (!cm.contains(e.target)) closeMenu
 (async function init() {
   try { const raw = localStorage.getItem(LS); if (raw) loadState(JSON.parse(raw)); } catch {}
   generate(); render(); renderSave();
+  let seen = true; try { seen = !!localStorage.getItem(GK); } catch {}
+  if (!seen) guideOpen(0);
   if (!FS_OK) return;
   try {
     const h = await idb('readonly', s => s.get('dir'));

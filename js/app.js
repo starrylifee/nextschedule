@@ -811,7 +811,7 @@ async function wizStart(confirm) {
     '새로 설정하기', '취소')) return;
   const d = JSON.parse(JSON.stringify(state));
   Object.assign(d, { teachers: [], fixed: {}, protect: {}, sample: false, hold: false }); delete d.base;
-  if (state.sample) { const s0 = TT.sample(); Object.assign(d, { classes: s0.classes, periods: s0.periods, lunch: s0.lunch }); }   // 예시 상태면 학교 기본값에서 시작
+  { const s0 = TT.sample(); Object.assign(d, { periods: s0.periods, lunch: s0.lunch }); if (state.sample) d.classes = s0.classes; }   // 교시·점심은 학교 기본값에서 시작
   W = { i: 0, d, msg: '', ok: false };
   closeMenu(false); wizShow(); if (!wz.open) wz.showModal(); wizFocus();
 }
@@ -821,10 +821,10 @@ function wizShow() {
   let body;
   if (i === 0) body = `<h2>학년별 학급 수</h2><p>학년마다 반이 몇 개인지 적어 주세요. 없는 학년은 0으로 둡니다.</p>
     <div class="wz-cls">${d.classes.map((n, g) => `<label>${g + 1}학년<input class="wz-n" type="number" min="0" max="20" data-w="cls" data-g="${g}" value="${n}"></label>`).join('')}</div>`;
-  else if (i === 1) body = `<h2>요일별 교시 수</h2><p>학년마다 요일별로 몇 교시까지 하는지 적고, 점심이 몇 교시 뒤인지 정해 주세요.</p>
-    <table class="wz-per"><thead><tr><th></th>${gradeHead()}</tr></thead><tbody>
-    ${DAYS.map((dn, di) => `<tr><td>${dn}요일</td>${d.periods.map((r, g) => `<td><input type="number" min="0" max="${P}" data-w="per" data-g="${g}" data-d="${di}" value="${r[di]}" aria-label="${g + 1}학년 ${dn}요일"></td>`).join('')}</tr>`).join('')}
-    <tr><td>점심(몇 교시 뒤)</td>${d.lunch.map((n, g) => `<td><input type="number" min="1" max="${P}" data-w="lun" data-g="${g}" value="${n}" aria-label="${g + 1}학년 점심"></td>`).join('')}</tr></tbody></table>`;
+  else if (i === 1) body = `<h2>요일별 교시 수</h2><p>학년마다 요일별로 몇 교시까지 하는지 적고, 점심이 몇 교시 뒤인지 정해 주세요. 학교 기본값으로 채워 두었습니다.</p>
+    <table class="wz-per"><thead><tr><th></th>${DAYS.map(dn => `<th>${dn}</th>`).join('')}<th>점심<br><small>몇 교시 뒤</small></th><th>주 합계</th></tr></thead><tbody>
+    ${d.periods.map((r, g) => `<tr><td>${g + 1}학년</td>${r.map((v, di) => `<td><input type="number" min="0" max="${P}" data-w="per" data-g="${g}" data-d="${di}" value="${v}" aria-label="${g + 1}학년 ${DAYS[di]}요일"></td>`).join('')}
+      <td><input type="number" min="1" max="${P}" data-w="lun" data-g="${g}" value="${d.lunch[g]}" aria-label="${g + 1}학년 점심"></td><td class="wz-tot" data-tot="${g}">${r.reduce((a, b) => a + b, 0)}</td></tr>`).join('')}</tbody></table>`;
   else if (i === 2) body = `<h2>전담 선생님과 강사</h2><p>과목, 학년, 학급당 주 시간을 한 줄로 적고 Enter를 누르세요. 다 적었으면 빈칸에서 Enter를 누르면 다음으로 넘어갑니다.</p>
     <div class="wz-add"><input type="text" id="wzQ" placeholder="예: 영어 34 2" aria-label="전담 추가"><button class="btn primary" data-w="add">추가</button></div>
     <p class="wz-msg${W.ok ? ' ok' : ''}" role="status">${esc(W.msg)}</p>
@@ -869,7 +869,7 @@ function wizFinish() {
 wz.addEventListener('input', e => {
   const el = e.target, w = el.dataset.w, g = +el.dataset.g; if (!W || !w) return;
   if (w === 'cls') W.d.classes[g] = TT.int(el.value, 0, 20, 0);
-  else if (w === 'per') W.d.periods[g][+el.dataset.d] = TT.int(el.value, 0, P, 0);
+  else if (w === 'per') { W.d.periods[g][+el.dataset.d] = TT.int(el.value, 0, P, 0); const t = wz.querySelector(`[data-tot="${g}"]`); if (t) t.textContent = W.d.periods[g].reduce((a, b) => a + b, 0); }
   else if (w === 'lun') W.d.lunch[g] = TT.int(el.value, 1, P, 4);
 });
 wz.addEventListener('click', e => {

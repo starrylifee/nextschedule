@@ -332,3 +332,6 @@ dialog .row { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 
   .credit { padding: 6px 0 0; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+.wz-per th small { font-weight: 500; font-size: .75rem; color: var(--ink-3); }
+.wz-per td.wz-tot { font-weight: 700; color: var(--accent); font-size: 1.1rem; }
+.wz-per td:nth-last-child(2) { border-left: 1px solid var(--line); }

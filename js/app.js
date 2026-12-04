@@ -9,12 +9,19 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 /* ---------- 상태 ---------- */
 const sample = TT.sample;
 let state = sample(), plan = { grid: {}, warn: [], bad: new Set(), rows: {}, spare: [], unplaced: [] };
-let focusT = null, classGrade = 3, deltaMode = false, quickMsg = '', quickOk = false;
+// 전체 보기에서 하는 작업: edit 고치기, swap 맞바꾸기, move 옮기기, find 빈 곳 찾기
+let mode = 'edit', focusT = null, sel = null, mv = null, mvDir = 1, findCls = '';
+let flash = null, hover = null;            // 상태 줄에 잠깐 보여 줄 글
+let smap = {}, fmap = {};                  // 맞바꾸기·빈 곳 찾기 판정
+let drawer = { kind: '', k: '' };          // 오른쪽 서랍: cell 칸 고치기, check 배치 점검
+let classGrade = 3, deltaMode = false, quickMsg = '', quickOk = false, setTab = 'rows', lastRoute = '', wantFocus = true;
+const undo = [], redo = []; let snap = '';
 
+function resetPick() { sel = null; mv = null; hover = null; }
 function loadState(data) {
   const s = TT.normalize(data);
   if (!s) return false;
-  state = s; focusT = null;
+  state = s; focusT = null; resetPick(); drawer = { kind: '', k: '' };
   return true;
 }
 const subj = id => state.subjects.find(s => s.id === id);
@@ -25,57 +32,138 @@ const slots = g => TT.slots(state, g);
 const KIND = { jd: '전담', co: '협력강사', fac: '담임 수업(특별실 사용)' };
 const tHours = t => TT.rowHours(state, t);
 const tcol = t => `--tc:var(--t${((t.color % NCOL) + NCOL) % NCOL})`;
-function generate() { plan = TT.generate(state); }
+const cellName = k => { const [g, c, d, p] = k.split('-').map(Number); return `${g}-${c} ${DAYS[d]} ${p + 1}교시`; };
+const classOf = k => k.split('-').slice(0, 2).join('-');
+const timeOf = k => k.split('-').slice(2).join('-');
+// 배치한 결과를 '지난 배치'로 함께 저장한다. 다음에 칸을 고칠 때 나머지 수업이 제자리에 남는다.
+function generate() { plan = TT.generate(state); state.base = TT.baseOf(plan); snap = JSON.stringify(state); }
+function dropBase(id) { if (state.base) for (const k in state.base) if (state.base[k].endsWith('|' + id)) delete state.base[k]; }
+// 전담·강사 수업 가운데 자리가 달라진 시간 수
+function moved(a, b, skip) { let n = 0; for (const [k, v] of Object.entries(b.grid)) if (v.t && !(skip && skip.has(k)) && a.grid[k]?.t !== v.t) n++; return n; }
+const shown = () => mode === 'move' && mv ? mv.plan : plan;
 
 /* ---------- 그리기 ---------- */
-function cellInfo(g, c, d, p) {
+function cellInfo(g, c, d, p, pl = plan) {
   const k = key(g, c, d, p);
   if (p >= state.periods[g - 1][d]) return { k, cls: 'off', txt: '', title: '', style: '', mark: '' };
-  const v = plan.grid[k], s = v && subj(v.s), t = v && teacher(v.t), r = v && room(v.r), pr = state.protect[k];
+  const v = pl.grid[k], s = v && subj(v.s), t = v && teacher(v.t), r = v && room(v.r), pr = state.protect[k];
   let cls = !v || !v.s ? 'free' : t ? kc(t) : 'hr';
   if (v?.m) cls += ' fx';
   if (v?.memo) cls += ' memo';
-  if (plan.bad.has(k)) cls += ' bad';
+  if (pl.bad.has(k)) cls += ' bad';
   const who = t ? (kc(t) === 'co' ? `${t.name}(협력) + 담임 임장` : kc(t) === 'fac' ? `담임 · ${r ? r.name : t.name} 사용` : `${t.name}(전담)`) : s ? '담임' : '여유';
   const title = `${g}-${c} ${DAYS[d]} ${p + 1}교시 · ${s ? s.name : '비어 있음'} · ${who}${r && !(t && kc(t) === 'fac') ? ' · ' + r.name : ''}${v?.memo ? ' · ' + v.memo : ''}`
-    + (pr ? ` · 보호 시간(${pr.lv === 'hard' ? '절대 넣지 않기' : '가능하면 피하기'}${pr.memo ? ', ' + pr.memo : ''})` : '') + (plan.bad.has(k) ? ' · 같은 시간에 겹침' : '');
+    + (pr ? ` · 보호 시간(${pr.lv === 'hard' ? '절대 넣지 않기' : '가능하면 피하기'}${pr.memo ? ', ' + pr.memo : ''})` : '') + (pl.bad.has(k) ? ' · 같은 시간에 겹침' : '');
   return { k, cls, txt: s ? s.short : '', title, style: t ? tcol(t) : '', mark: pr ? `<i class="pm ${pr.lv === 'hard' ? 'hard' : 'soft'}"></i>` : '', v, s, t, r };
 }
-function chips() {
-  return state.teachers.map(t => `<button class="chip ${kc(t)}" style="${tcol(t)}" data-act="focus" data-t="${t.id}" aria-pressed="${focusT === t.id}">
-    <i></i>${esc(t.name)} <small>${t.grades.join('·')}학년 ${esc(subj(t.subj)?.name || '?')} · 주 ${tHours(t)}</small></button>`).join('');
+const LVWORD = { ok: '바로 됩니다', move: '다른 수업을 옮기면 됩니다', no: '안 됩니다' };
+// 전체 표의 한 칸. 지금 하는 작업에 따른 표시(고른 칸, 흐리게, 가능·불가)를 더한다.
+function cellView(g, c, d, p, pl) {
+  const x = cellInfo(g, c, d, p, pl);
+  if (x.cls === 'off') return x;
+  const k = x.k, mine = x.v?.t === focusT;
+  if (drawer.k === k) x.cls += ' sel';
+  if (mode === 'swap' && sel) {
+    const m = smap[k];
+    if (k === sel) x.cls += ' sel'; else x.cls += ' s-' + (m ? m.lv : 'no');
+    if (m) x.title += ` · 맞바꾸기: ${LVWORD[m.lv]}${m.why ? '(' + m.why + ')' : ''}`;
+  } else if (mode === 'move' && focusT) {
+    if (mine) { if (pl !== plan) x.cls += ' pv'; }
+    else x.cls += pl !== plan && mv.chg.has(k) ? ' chg' : ' dim2';
+  } else if (mode === 'find') {
+    const m = fmap[k];
+    x.cls += ' f-' + (m ? m.lv : 'no');
+    if (m) x.title += ` · 넣기: ${LVWORD[m.lv]}(${m.why})`;
+  } else if (focusT && !mine) x.cls += ' dim';
+  return x;
 }
+// 표를 새로 만들지 않고 칸만 다시 칠한다(마우스를 올려 미리 볼 때)
+function paint(pl = shown()) {
+  for (const td of document.querySelectorAll('#view .mx td[data-k]')) {
+    const [g, c, d, p] = td.dataset.k.split('-').map(Number), x = cellView(g, c, d, p, pl);
+    const cls = x.cls + (p ? '' : ' d0'), html = esc(x.txt) + x.mark;
+    if (td.className !== cls) td.className = cls;
+    if ((td.getAttribute('style') || '') !== x.style) td.setAttribute('style', x.style);
+    if (td._h !== html) { td.innerHTML = html; td._h = html; }
+    if (td.title !== x.title) td.title = x.title;
+  }
+}
+function chips() {
+  return state.teachers.map(t => `<button class="tchip ${kc(t)}" style="${tcol(t)}" data-act="focus" data-t="${t.id}" aria-pressed="${focusT === t.id}"
+    title="${esc(`${t.name} · ${KIND[kc(t)]} · ${subj(t.subj)?.name || '과목 없음'} · 주 ${tHours(t)}시간`)}"><i></i>${esc(t.name)} <small>${t.grades.join('·')}학년</small></button>`).join('');
+}
+const MODES = [['edit', '고치기'], ['swap', '맞바꾸기'], ['move', '옮기기'], ['find', '빈 곳 찾기']];
 function viewAll() {
+  const pl = shown();
   let head1 = '<th class="cl" rowspan="2">학급</th>', head2 = '';
-  DAYS.forEach(d => { head1 += `<th class="d0" colspan="${P}">${d}</th>`; for (let p = 0; p < P; p++) head2 += `<th class="${p ? '' : 'd0'}">${p + 1}</th>`; });
+  DAYS.forEach(d => { head1 += `<th class="dh d0" colspan="${P}">${d}</th>`; for (let p = 0; p < P; p++) head2 += `<th class="${p ? '' : 'd0'}">${p + 1}</th>`; });
   let rows = '';
   for (let g = 1; g <= G; g++) for (let c = 1; c <= state.classes[g - 1]; c++) {
     rows += `<tr class="${c === 1 ? 'gs' : ''}"><th class="cl">${g}-${c}</th>`;
     for (let d = 0; d < 5; d++) for (let p = 0; p < P; p++) {
-      const x = cellInfo(g, c, d, p);
-      const dim = focusT && x.v?.t !== focusT ? ' dim' : '';
+      const x = cellView(g, c, d, p, pl);
       rows += x.cls === 'off' ? `<td class="off${p ? '' : ' d0'}"></td>`
-        : `<td class="${x.cls}${p ? '' : ' d0'}${dim}" style="${x.style}" data-k="${x.k}" tabindex="0" title="${esc(x.title)}">${esc(x.txt)}${x.mark}</td>`;
+        : `<td class="${x.cls}${p ? '' : ' d0'}" style="${x.style}" data-k="${x.k}" tabindex="0" title="${esc(x.title)}">${esc(x.txt)}${x.mark}</td>`;
     }
     rows += '</tr>';
   }
-  const spare = [];
-  for (let g = 1; g <= G; g++) { const sp = plan.spare[g - 1]; if (sp) spare.push(`<span class="stat ${sp.plan < 0 ? 'w' : ''}">${g}학년 여유 ${sp.lo === sp.hi ? sp.lo : sp.lo + '~' + sp.hi}칸</span>`); }
-  const nprot = Object.keys(state.protect).length;
-  return `${state.sample ? `<section class="panel banner noprint"><b>예시 데이터로 채워 둔 화면입니다.</b> <a href="#setup">설정</a>에서 학급 수, 시수, 교사를 우리 학교 값으로 바꾸면 바로 다시 배치됩니다.</section>` : ''}
-  <section class="panel">
-    <div class="row noprint">${chips()}${focusT ? '<button class="btn" data-act="focus" data-t="">전체 보기</button>' : ''}</div>
-    <p class="note noprint">교사를 누르면 그 교사의 동선만 남습니다. 칸을 누르면 직접 고치거나 보호 시간으로 정할 수 있습니다. 고친 칸은 고정되어 자동 배치가 건드리지 않습니다.</p>
-    <div class="row" style="margin-top:8px">${spare.join('')}
-      ${plan.bad.size ? `<span class="stat w">같은 시간 겹침 ${plan.bad.size}칸</span>` : ''}${nprot ? `<span class="stat">보호 시간 ${nprot}칸</span>` : ''}
-      <span class="row noprint" style="margin-left:auto"><button class="btn" data-act="copy">표 복사(엑셀용)</button> ${EMBEDDED ? '' : '<button class="btn" data-act="xlsx">엑셀 파일</button> <button class="btn" data-act="print">인쇄</button>'}</span></div>
-    ${plan.warn.length ? `<ul class="warn">${plan.warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
-  </section>
-  <section class="panel"><div class="wrap"><table class="mx"><thead><tr>${head1}</tr><tr>${head2}</tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="legend"><span><b class="jd" style="--tc:var(--t4)"></b>전담(색 = 교사)</span><span><b class="co" style="--tc:var(--t6)"></b>협력강사 + 담임 임장</span>
-      <span><b class="fac" style="--tc:var(--t9)"></b>담임 수업(특별실 사용)</span><span><b class="hr"></b>담임</span><span><b class="free"></b>여유(외부 강의 가능)</span><span><b class="hr fx"></b>직접 고정한 칸</span>
-      <span><b class="hr"><i class="pm hard"></i></b>보호 시간</span><span><b class="off"></b>수업 없음</span></div>
-  </section>`;
+  let fc = '';
+  if (mode === 'find') {
+    fc = '<label class="lab">학급 <select id="fC" data-f="fclass"><option value="">맡은 학급 전체</option>';
+    for (let g = 1; g <= G; g++) for (let c = 1; c <= state.classes[g - 1]; c++) fc += `<option value="${g}-${c}" ${findCls === g + '-' + c ? 'selected' : ''}>${g}-${c}</option>`;
+    fc += '</select></label>';
+  }
+  const nw = plan.warn.length;
+  return `<div class="bar noprint">
+      <div class="seg" role="group" aria-label="작업 고르기">${MODES.map(([id, nm]) => `<button data-act="mode" data-v="${id}" aria-pressed="${mode === id}">${nm}</button>`).join('')}</div>${fc}
+      <span class="sp"></span>
+      <button class="chip ${nw ? 'bad' : 'ok'}" data-act="check">${nw ? '경고 ' + nw + '건' : '경고 없음'}</button>${plan.bad.size ? `<span class="chip bad">겹침 ${plan.bad.size}칸</span>` : ''}
+      <button class="btn small" data-act="fresh" title="직접 고정한 칸은 그대로 두고 나머지를 처음부터 다시 배치합니다">처음부터 다시 배치</button>
+      <button class="btn small" data-act="copy">표 복사</button>${EMBEDDED ? '' : '<button class="btn small" data-act="xlsx">엑셀 파일</button><button class="btn small" data-act="print">인쇄</button>'}
+    </div>
+    <div class="bar noprint">${chips()}</div>
+    <div class="status noprint" id="status" role="status"></div>
+    <div class="mxwrap"><table class="mx"><colgroup><col class="cc">${'<col>'.repeat(5 * P)}</colgroup><thead><tr>${head1}</tr><tr>${head2}</tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="bar legend"><span><b class="jd" style="--tc:var(--t4)"></b>전담(색 = 줄)</span><span><b class="co" style="--tc:var(--t6)"></b>협력강사 + 담임 임장</span>
+      <span><b class="fac" style="--tc:var(--t9)"></b>담임 수업(특별실 사용)</span><span><b class="hr"></b>담임</span><span><b class="free"></b>여유</span><span><b class="hr fx"></b>직접 고정한 칸</span>
+      <span><b class="hr"><i class="pm hard"></i></b>보호 시간</span><span><b class="off"></b>수업 없음</span></div>`;
+}
+// 표가 한 화면에 들어가도록 줄 높이를 맞춘다. 학급이 많아 너무 낮아지면 읽을 만한 높이로 두고 표 안에서 스크롤한다.
+function fitMatrix() {
+  const w = $('.mxwrap'), tb = w && w.querySelector('table'); if (!tb) return;
+  const n = tb.tBodies[0].rows.length; if (!n) return;
+  const h = Math.floor((w.clientHeight - tb.tHead.offsetHeight - 1) / n * 10) / 10;
+  tb.style.setProperty('--rh', (h >= 16 ? h : 20) + 'px');
+}
+function statusInfo() {
+  const t = teacher(focusT);
+  if (mode === 'swap') return sel
+    ? { txt: `${cellName(sel)} 칸을 골랐습니다. 같은 반에서 맞바꿀 칸을 누르세요. 초록 테두리는 바로 되고, 점선은 다른 수업이 함께 움직입니다.`, acts: '<button class="btn small" data-act="unsel">고르기 취소 (Esc)</button>' }
+    : { txt: '맞바꿀 두 칸을 같은 반에서 차례로 누르세요.' };
+  if (mode === 'move') {
+    if (!t) return { txt: '옮길 줄을 고르세요. 위의 줄 이름이나 표에 있는 그 줄의 수업을 누르면 됩니다.' };
+    if (!mv) return { txt: `${t.name} 줄을 골랐습니다. 시작할 칸에 마우스를 올리면 미리 보이고, 누르면 그 자리에 잡아 둡니다. 방향키로 한 칸씩 밀 수 있습니다(←→ 시작 반, ↑↓ 시작 시간, R 순서 뒤집기).`,
+      acts: t.start || t.sd || t.sp ? '<button class="btn small" data-act="mvAuto">자동 배치로 돌리기</button>' : '' };
+    const cl = TT.classesOf(state, t), [g, c] = cl[mv.cur.idx] || [], info = mv.plan.rows[t.id], lack = info ? info.want - info.placed : 0;
+    return { cls: lack > 0 ? 'move' : '',
+      txt: `${t.name}: ${g}-${c}부터 ${DAYS[mv.cur.d]} ${mv.cur.p + 1}교시에 시작, ${mv.cur.dir === 1 ? '반 번호가 커지는 순서' : '반 번호가 작아지는 순서'}${seqPct(info) ? '(순서대로 ' + seqPct(info) + ')' : ''}.`
+        + (mv.n ? ` 다른 수업 ${mv.n}시간이 자리를 옮깁니다.` : ' 다른 수업은 그대로입니다.') + (lack > 0 ? ` ${lack}시간은 넣을 자리가 없습니다.` : '') + (mv.pin ? '' : ' 칸을 누르면 이 자리에 잡아 둡니다.'),
+      acts: mv.pin ? '<button class="btn small primary" data-act="mvOk">이대로 정하기 (Enter)</button><button class="btn small" data-act="mvFlip">순서 뒤집기 (R)</button><button class="btn small" data-act="mvCancel">취소 (Esc)</button>' : '' };
+  }
+  if (mode === 'find') {
+    let ok = 0, mvn = 0; for (const m of Object.values(fmap)) m.lv === 'ok' ? ok++ : m.lv === 'move' && mvn++;
+    return { txt: t ? `${t.name} 수업 한 시간을 넣을 자리입니다. 초록 ${ok}칸은 바로 되고, 점선 ${mvn}칸은 다른 수업을 옮기면 됩니다. 칸을 누르면 넣습니다.`
+      : `전담·강사 수업이 없어 담임 수업이나 외부 강의를 넣을 수 있는 자리입니다(초록 ${ok}칸). 줄 이름을 누르면 그 줄의 수업을 넣을 자리를 찾습니다.` };
+  }
+  if (t) return { txt: `${t.name} 줄의 수업만 진하게 보입니다. 칸을 누르면 오른쪽에서 고칠 수 있습니다.` };
+  return { txt: state.sample ? '예시 데이터로 채워 둔 화면입니다. 설정에서 학급 수, 시수, 수업 줄을 우리 학교 값으로 바꾸면 바로 다시 배치됩니다.'
+    : '칸을 누르면 오른쪽에서 고칠 수 있습니다. 줄 이름을 누르면 그 줄의 수업만 진하게 보입니다.' };
+}
+function renderStatus() {
+  const el = $('#status'); if (!el) return;
+  const s = hover || flash || statusInfo();
+  el.className = 'status noprint' + (s.cls ? ' ' + s.cls : '');
+  el.innerHTML = `<span class="txt">${esc(s.txt)}</span>${s.acts ? `<span class="acts">${s.acts}</span>` : ''}`;
 }
 function mini(cellFn) {
   let h = `<table class="mini"><thead><tr><th></th>${DAYS.map(d => `<th>${d}</th>`).join('')}</tr></thead><tbody>`;
@@ -91,25 +179,25 @@ function people() {
 }
 function viewTeachers() {
   const ppl = people();
-  if (!ppl.length) return `<section class="panel">등록된 전담 교사나 강사가 없습니다. <a href="#setup">설정</a>에서 추가하세요.</section>`;
+  if (!ppl.length) return `<div class="empty">등록된 전담 교사나 강사가 없습니다. <a href="#setup">설정</a>에서 추가하세요.</div>`;
   const by = {};
   for (const [k, v] of Object.entries(plan.grid)) if (v.t) { const [g, c, d, p] = k.split('-'); (by[v.t] ||= {})[d + '-' + p] = { g, c, k }; }
-  return `<div class="cards">${ppl.map(({ name, rows }) => {
+  return `<div class="pane"><div class="cards">${ppl.map(({ name, rows }) => {
     const m = {}; let n = 0, want = 0, ok = 0, all = 0;
     for (const t of rows) { for (const [dp, x] of Object.entries(by[t.id] || {})) { m[dp] = { ...x, t }; n++; } want += tHours(t); const r = plan.rows[t.id]; if (r) { ok += r.seqOk; all += r.seqAll; } }
     const t0 = rows[0], sj = [...new Set(rows.map(t => subj(t.subj)?.name || '?'))].join('·');
-    return `<section class="panel card"><h3><span class="sw ${kc(t0)}" style="${tcol(t0)}"></span>${esc(name)}
+    return `<section class="card"><h3><span class="sw ${kc(t0)}" style="${tcol(t0)}"></span>${esc(name)}
       <small class="${n !== want ? 'w' : ''}">${kc(t0) === 'co' ? '협력강사' : '전담'} · ${esc(sj)} · 주 ${n}${n !== want ? '/' + want : ''}시간${all ? ' · 순서 ' + Math.round(ok / all * 100) + '%' : ''}</small></h3>
-      ${mini((d, p) => { const x = m[d + '-' + p]; return x ? `<td class="${kc(x.t)}${plan.bad.has(x.k) ? ' bad' : ''}" style="${tcol(x.t)}" data-k="${x.k}" tabindex="0">${x.g}-${x.c}</td>` : '<td></td>'; })}</section>`;
+      ${mini((d, p) => { const x = m[d + '-' + p]; return x ? `<td class="${kc(x.t)}${plan.bad.has(x.k) ? ' bad' : ''}${drawer.k === x.k ? ' sel' : ''}" style="${tcol(x.t)}" data-k="${x.k}" tabindex="0">${x.g}-${x.c}</td>` : '<td></td>'; })}</section>`;
   }).join('')}</div>
-  <p class="note">순서는 반 차례대로(예: 1반 다음 2반) 이어진 비율입니다. 이름이 같은 줄은 한 사람의 시간표로 합쳐 보여 줍니다.</p>`;
+  <p class="note">순서는 반 차례대로(예: 1반 다음 2반) 이어진 비율입니다. 이름이 같은 줄은 한 사람의 시간표로 합쳐 보여 줍니다. 칸을 누르면 고칠 수 있습니다.</p></div>`;
 }
 function viewRooms() {
   const cards = [];
-  const card = (title, sub, m) => `<section class="panel card"><h3>${esc(title)}<small>${esc(sub)}</small></h3>${mini((d, p) => {
+  const card = (title, sub, m) => `<section class="card"><h3>${esc(title)}<small>${esc(sub)}</small></h3>${mini((d, p) => {
     const x = m[d + '-' + p]; if (!x) return '<td></td>';
     const st = x.t ? tcol(x.t) : '';
-    return `<td class="${x.t ? kc(x.t) : 'hr'}${plan.bad.has(x.k) ? ' bad' : ''}" style="${st}" data-k="${x.k}" tabindex="0">${x.g}-${x.c}<small>${esc(x.t && kc(x.t) !== 'fac' ? x.t.name : '담임')}</small></td>`; })}</section>`;
+    return `<td class="${x.t ? kc(x.t) : 'hr'}${plan.bad.has(x.k) ? ' bad' : ''}${drawer.k === x.k ? ' sel' : ''}" style="${st}" data-k="${x.k}" tabindex="0">${x.g}-${x.c}<small>${esc(x.t && kc(x.t) !== 'fac' ? x.t.name : '담임')}</small></td>`; })}</section>`;
   for (const r of state.rooms) {
     const m = {}, who = new Set(); let n = 0;
     for (const [k, v] of Object.entries(plan.grid)) if (v.r === r.id) { const [g, c, d, p] = k.split('-'), t = teacher(v.t); m[d + '-' + p] = { g, c, k, t }; n++; who.add(t && kc(t) !== 'fac' ? t.name : '담임'); }
@@ -120,26 +208,67 @@ function viewRooms() {
     for (const [k, v] of Object.entries(plan.grid)) if (v.t === t.id) { const [g, c, d, p] = k.split('-'); m[d + '-' + p] = { g, c, k, t }; n++; }
     cards.push(card(t.name, `주 ${n}시간 사용 · 담임`, m));
   }
-  if (!cards.length) return `<section class="panel">등록된 특별실이 없습니다. <a href="#setup">설정</a>의 '특별실'에서 과학실, 체육관 같은 곳을 추가하고 수업 줄에서 쓸 곳을 고르세요.</section>`;
-  return `<div class="cards">${cards.join('')}</div>
-  <p class="note">한 특별실은 한 시간에 한 학급만 씁니다. 여러 선생님이 같은 특별실을 쓰면 서로 겹치지 않게 배치합니다.</p>`;
+  if (!cards.length) return `<div class="empty">등록된 특별실이 없습니다. <a href="#setup">설정</a>의 '특별실'에서 과학실, 체육관 같은 곳을 추가하고 수업 줄에서 쓸 곳을 고르세요.</div>`;
+  return `<div class="pane"><div class="cards">${cards.join('')}</div>
+  <p class="note">한 특별실은 한 시간에 한 학급만 씁니다. 여러 선생님이 같은 특별실을 쓰면 서로 겹치지 않게 배치합니다.</p></div>`;
 }
 function viewClasses() {
   const g = classGrade;
-  let tabs = ''; for (let i = 1; i <= G; i++) if (state.classes[i - 1]) tabs += `<button class="btn ${i === g ? 'pri' : ''}" data-act="grade" data-g="${i}">${i}학년</button>`;
+  let tabs = ''; for (let i = 1; i <= G; i++) if (state.classes[i - 1]) tabs += `<button data-act="grade" data-g="${i}" aria-pressed="${i === g}">${i}학년</button>`;
   let cards = '';
-  for (let c = 1; c <= state.classes[g - 1]; c++) cards += `<section class="panel card"><h3>${g}학년 ${c}반</h3>${mini((d, p) => {
+  for (let c = 1; c <= state.classes[g - 1]; c++) cards += `<section class="card"><h3>${g}학년 ${c}반</h3>${mini((d, p) => {
     const x = cellInfo(g, c, d, p);
     return x.cls === 'off' ? '<td class="off"></td>'
-      : `<td class="${x.cls}" style="${x.style}" data-k="${x.k}" tabindex="0" title="${esc(x.title)}">${esc(x.txt)}${x.t ? `<small>${esc(kc(x.t) === 'fac' && x.r ? x.r.name : x.t.name)}</small>` : x.v?.memo ? `<small>${esc(x.v.memo)}</small>` : ''}${x.mark}</td>`;
+      : `<td class="${x.cls}${drawer.k === x.k ? ' sel' : ''}" style="${x.style}" data-k="${x.k}" tabindex="0" title="${esc(x.title)}">${esc(x.txt)}${x.t ? `<small>${esc(kc(x.t) === 'fac' && x.r ? x.r.name : x.t.name)}</small>` : x.v?.memo ? `<small>${esc(x.v.memo)}</small>` : ''}${x.mark}</td>`;
   })}</section>`;
-  return `<div class="row noprint">${tabs}</div><div class="cards">${cards}</div>`;
+  return `<div class="bar noprint"><div class="seg" role="group" aria-label="학년">${tabs}</div></div><div class="pane"><div class="cards">${cards}</div></div>`;
 }
-function viewSetup() {
-  const gh = Array.from({ length: G }, (_, i) => `<th>${i + 1}학년</th>`).join('');
-  const cls = state.classes.map((n, i) => `<td><input class="n" type="number" min="0" max="20" id="cls${i}" data-f="classes" data-g="${i}" value="${n}"></td>`).join('');
-  const per = DAYS.map((d, di) => `<tr><td>${d}</td>${state.periods.map((r, gi) => `<td><input class="n" type="number" min="0" max="${P}" id="per${gi}_${di}" data-f="periods" data-g="${gi}" data-d="${di}" value="${r[di]}"></td>`).join('')}</tr>`).join('');
-  const lun = state.lunch.map((n, i) => `<td><input class="n" type="number" min="1" max="${P}" id="lun${i}" data-f="lunch" data-g="${i}" value="${n}"></td>`).join('');
+
+/* ---------- 설정 ---------- */
+const SETTABS = [['rows', '수업 줄'], ['classes', '학급·교시'], ['hours', '주당 시수'], ['rooms', '특별실'], ['save', '저장·불러오기']];
+const gradeHead = () => Array.from({ length: G }, (_, i) => `<th>${i + 1}학년</th>`).join('');
+function setRows() {
+  const pick = (id, f, t, cur, list, label) => `<select id="${id}_${t.id}" data-f="${f}" data-t="${t.id}" aria-label="${label}"><option value="0">자동</option>${list.map((x, i) => `<option value="${i + 1}" ${cur === i + 1 ? 'selected' : ''}>${x}</option>`).join('')}</select>`;
+  const pers = Array.from({ length: P }, (_, i) => i + 1 + '교시');
+  const tch = state.teachers.map(t => { const r = plan.rows[t.id], want = tHours(t), short = r && r.placed < want; return `<tr>
+    <td><span class="sw ${kc(t)}" data-o="sw_${t.id}" style="${tcol(t)};vertical-align:middle"></span>
+      <input class="nm" type="text" id="tn_${t.id}" data-f="tname" data-t="${t.id}" value="${esc(t.name)}" aria-label="이름"></td>
+    <td><select id="tk_${t.id}" data-f="tkind" data-t="${t.id}" aria-label="구분"><option value="jd" ${kc(t) === 'jd' ? 'selected' : ''}>전담</option><option value="co" ${kc(t) === 'co' ? 'selected' : ''}>협력강사(담임 임장)</option><option value="fac" ${kc(t) === 'fac' ? 'selected' : ''}>담임 수업(특별실)</option></select></td>
+    <td><select id="tsj_${t.id}" data-f="tsubj" data-t="${t.id}" aria-label="과목">${subj(t.subj) ? '' : '<option value="" selected>과목 선택</option>'}${state.subjects.map(s => `<option value="${s.id}" ${s.id === t.subj ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></td>
+    <td><input class="gr" type="text" inputmode="numeric" id="tg_${t.id}" data-f="tgrades" data-t="${t.id}" value="${t.grades.join('')}" placeholder="34" aria-label="담당 학년"></td>
+    <td><input class="n" type="number" min="0" max="6" id="th_${t.id}" data-f="th" data-t="${t.id}" value="${t.h}" aria-label="학급당 주 시수"></td>
+    <td><input class="cs" type="text" id="tc_${t.id}" data-f="tcls" data-t="${t.id}" value="${esc(t.cls)}" placeholder="전체" aria-label="담당 반"></td>
+    <td><select id="tr_${t.id}" data-f="troom" data-t="${t.id}" aria-label="특별실"><option value="">없음</option>${state.rooms.map(x => `<option value="${x.id}" ${x.id === t.room ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></td>
+    <td><input class="n" type="number" min="0" max="20" id="ts_${t.id}" data-f="tstart" data-t="${t.id}" value="${t.start || ''}" placeholder="자동" aria-label="시작 반"></td>
+    <td>${pick('tsd', 'tsd', t, t.sd, DAYS, '시작 요일')}</td>
+    <td>${pick('tsp', 'tsp', t, t.sp, pers, '시작 교시')}</td>
+    <td><select id="td_${t.id}" data-f="tdir" data-t="${t.id}" aria-label="순서"><option value="1" ${t.dir === 1 ? 'selected' : ''}>1반 → 끝 반</option><option value="-1" ${t.dir === -1 ? 'selected' : ''}>끝 반 → 1반</option></select></td>
+    <td><input class="n" type="number" min="0" max="${P}" id="tm_${t.id}" data-f="tmax" data-t="${t.id}" value="${t.maxDay || ''}" placeholder="자동" aria-label="하루 최대 수업 수"></td>
+    <td class="days">${DAYS.map((d, di) => `<label><input type="checkbox" id="ty_${t.id}_${di}" data-f="tday" data-t="${t.id}" data-d="${di}" ${t.days[di] ? 'checked' : ''}>${d}</label>`).join('')}</td>
+    <td data-o="tsum_${t.id}" class="${short ? 'neg' : ''}">${short ? r.placed + '/' : ''}${want}</td>
+    <td data-o="tseq_${t.id}">${seqPct(r)}</td>
+    <td><button class="btn x" data-act="delT" data-t="${t.id}" aria-label="${esc(t.name)} 삭제">×</button></td></tr>`; }).join('');
+  return `<div class="bar noprint"><input type="text" id="quick" placeholder="빠른 추가: 영어 34 2  (과목 · 학년 · 학급당 주 시수)" aria-label="빠른 추가"><button class="btn primary" data-act="quick">추가</button>
+      <span class="msg${quickOk ? ' ok' : ''}" data-o="quickMsg">${esc(quickMsg)}</span><span class="sp"></span>
+      <label class="check" title="켜 두면 이미 놓인 수업은 움직이지 않고 새로 필요한 수업만 빈 곳에 들어갑니다"><input type="checkbox" id="hold" data-f="hold" ${state.hold ? 'checked' : ''}>지금 시간표는 그대로 두고 빈 곳에만 넣기</label>
+      <button class="btn" data-act="addT">빈 줄 추가</button></div>
+    <div class="pane tbl"><table class="grid">
+      <thead><tr><th>이름</th><th>구분</th><th>과목</th><th>학년</th><th>학급당<br>주 시수</th><th>담당 반</th><th>특별실</th><th>시작 반</th><th>시작<br>요일</th><th>시작<br>교시</th><th>순서</th><th>하루<br>최대</th><th>수업 요일</th><th>주 합계</th><th>순서대로</th><th></th></tr></thead><tbody>${tch}</tbody></table>
+    <p class="note">빠른 추가 칸에 "영어 34 2"처럼 적고 엔터를 누르면 3·4학년 영어를 학급마다 주 2시간 맡는 줄이 생깁니다. 이름을 앞에 붙여 "김영어 영어 34 2"로 적어도 됩니다.
+      담당 반은 비워 두면 그 학년 전체이고, "1-3"이나 "1,2,5"처럼 적으면 그 반만 맡습니다. 이름이 같은 줄은 한 사람으로 보고 시간이 겹치지 않게 합니다.
+      시작 반·요일·교시를 자동으로 두면 가장 잘 이어지는 자리에서 시작합니다. 반 순서는 되도록 지키되, 자리가 없으면 다른 반을 먼저 넣고 돌아옵니다.</p>
+    <p class="note">"지금 시간표는 그대로 두고 빈 곳에만 넣기"를 켜 두면 줄을 추가하거나 시수를 바꿔도 이미 놓인 수업은 움직이지 않습니다. 꺼 두면 설정을 바꿀 때마다 전체를 다시 배치합니다(직접 고정한 칸은 그대로).</p></div>`;
+}
+function setClasses() {
+  const cls = state.classes.map((n, i) => `<td><input class="n" type="number" min="0" max="20" id="cls${i}" data-f="classes" data-g="${i}" value="${n}" aria-label="${i + 1}학년 학급 수"></td>`).join('');
+  const per = DAYS.map((d, di) => `<tr><td>${d}요일 교시 수</td>${state.periods.map((r, gi) => `<td><input class="n" type="number" min="0" max="${P}" id="per${gi}_${di}" data-f="periods" data-g="${gi}" data-d="${di}" value="${r[di]}" aria-label="${gi + 1}학년 ${d}요일 교시 수"></td>`).join('')}</tr>`).join('');
+  const lun = state.lunch.map((n, i) => `<td><input class="n" type="number" min="1" max="${P}" id="lun${i}" data-f="lunch" data-g="${i}" value="${n}" aria-label="${i + 1}학년 점심"></td>`).join('');
+  return `<div class="pane pad"><table class="grid">
+    <thead><tr><th></th>${gradeHead()}</tr></thead><tbody><tr><td>학급 수</td>${cls}</tr>${per}<tr><td>점심(몇 교시 뒤)</td>${lun}</tr></tbody>
+    <tfoot><tr><td>주당 칸</td>${Array.from({ length: G }, (_, i) => `<td data-o="slots${i}">${slots(i + 1)}</td>`).join('')}</tr></tfoot></table>
+    <p class="note">요일 칸에는 그 학년이 그날 몇 교시까지 하는지 적습니다. 2시간 연속 수업은 점심을 사이에 두지 않게 놓습니다.</p></div>`;
+}
+function setHours() {
   const hrs = state.subjects.map(s => `<tr>
     <td><input class="nm" type="text" id="sn_${s.id}" data-f="sname" data-s="${s.id}" value="${esc(s.name)}" aria-label="과목 이름">
         <input class="sh" type="text" maxlength="2" id="ss_${s.id}" data-f="sshort" data-s="${s.id}" value="${esc(s.short)}" aria-label="줄임말"></td>
@@ -152,62 +281,61 @@ function viewSetup() {
     <td><input type="checkbox" id="sb_${s.id}" data-f="sblock" data-s="${s.id}" ${s.block ? 'checked' : ''} aria-label="2시간 연속"></td>
     <td><button class="btn x" data-act="delSubj" data-s="${s.id}" aria-label="${esc(s.name)} 삭제">×</button></td></tr>`).join('');
   const sum = Array.from({ length: G }, (_, gi) => state.subjects.reduce((a, s) => a + eff(s.id, gi + 1), 0));
-  const rms = state.rooms.map(r => `<span><input class="nm" type="text" id="rn_${r.id}" data-f="rname" data-r="${r.id}" value="${esc(r.name)}" aria-label="특별실 이름"><button class="btn x" data-act="delRoom" data-r="${r.id}" aria-label="${esc(r.name)} 삭제">×</button></span>`).join('');
-  const tch = state.teachers.map(t => { const r = plan.rows[t.id], want = tHours(t), short = r && r.placed < want; return `<tr>
-    <td><span class="sw ${kc(t)}" data-o="sw_${t.id}" style="${tcol(t)};vertical-align:middle"></span>
-      <input class="nm" type="text" id="tn_${t.id}" data-f="tname" data-t="${t.id}" value="${esc(t.name)}" aria-label="이름"></td>
-    <td><select id="tk_${t.id}" data-f="tkind" data-t="${t.id}"><option value="jd" ${kc(t) === 'jd' ? 'selected' : ''}>전담</option><option value="co" ${kc(t) === 'co' ? 'selected' : ''}>협력강사(담임 임장)</option><option value="fac" ${kc(t) === 'fac' ? 'selected' : ''}>담임 수업(특별실 사용)</option></select></td>
-    <td><select id="tsj_${t.id}" data-f="tsubj" data-t="${t.id}">${subj(t.subj) ? '' : '<option value="" selected>과목 선택</option>'}${state.subjects.map(s => `<option value="${s.id}" ${s.id === t.subj ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></td>
-    <td><input class="gr" type="text" inputmode="numeric" id="tg_${t.id}" data-f="tgrades" data-t="${t.id}" value="${t.grades.join('')}" placeholder="34" aria-label="담당 학년"></td>
-    <td><input class="n" type="number" min="0" max="6" id="th_${t.id}" data-f="th" data-t="${t.id}" value="${t.h}" aria-label="학급당 주 시수"></td>
-    <td><input class="cs" type="text" id="tc_${t.id}" data-f="tcls" data-t="${t.id}" value="${esc(t.cls)}" placeholder="전체" aria-label="담당 반"></td>
-    <td><select id="tr_${t.id}" data-f="troom" data-t="${t.id}"><option value="">없음</option>${state.rooms.map(x => `<option value="${x.id}" ${x.id === t.room ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></td>
-    <td><input class="n" type="number" min="0" max="20" id="ts_${t.id}" data-f="tstart" data-t="${t.id}" value="${t.start || ''}" placeholder="자동" aria-label="시작 반"></td>
-    <td><select id="td_${t.id}" data-f="tdir" data-t="${t.id}"><option value="1" ${t.dir === 1 ? 'selected' : ''}>1반 → 끝 반</option><option value="-1" ${t.dir === -1 ? 'selected' : ''}>끝 반 → 1반</option></select></td>
-    <td><input class="n" type="number" min="0" max="${P}" id="tm_${t.id}" data-f="tmax" data-t="${t.id}" value="${t.maxDay || ''}" placeholder="자동" aria-label="하루 최대 수업 수"></td>
-    <td class="days">${DAYS.map((d, di) => `<label><input type="checkbox" id="ty_${t.id}_${di}" data-f="tday" data-t="${t.id}" data-d="${di}" ${t.days[di] ? 'checked' : ''}>${d}</label>`).join('')}</td>
-    <td data-o="tsum_${t.id}" class="${short ? 'neg' : ''}">${short ? r.placed + '/' : ''}${want}</td>
-    <td data-o="tseq_${t.id}">${seqPct(r)}</td>
-    <td><button class="btn x" data-act="delT" data-t="${t.id}" aria-label="${esc(t.name)} 삭제">×</button></td></tr>`; }).join('');
-  const nfix = Object.keys(state.fixed).length, nprot = Object.keys(state.protect).length;
-  return `<div class="set">
-  <section class="panel"><h2>1. 학급 수와 요일별 교시 수</h2><div class="wrap"><table class="grid">
-    <thead><tr><th></th>${gh}</tr></thead><tbody><tr><td>학급 수</td>${cls}</tr>${per}<tr><td>점심(몇 교시 뒤)</td>${lun}</tr></tbody>
-    <tfoot><tr><td>주당 칸</td>${Array.from({ length: G }, (_, i) => `<td data-o="slots${i}">${slots(i + 1)}</td>`).join('')}</tr></tfoot></table></div>
-    <p class="note">요일 칸에는 그 학년이 그날 몇 교시까지 하는지 적습니다. 2시간 연속 수업은 점심을 사이에 두지 않게 놓습니다.</p></section>
-  <section class="panel"><h2>2. 주당 시수</h2>
-    <div class="row" style="margin-bottom:6px"><button class="btn ${deltaMode ? '' : 'pri'}" data-act="dmode" data-v="0">기준 시수</button><button class="btn ${deltaMode ? 'pri' : ''}" data-act="dmode" data-v="1">증감</button>
-      <span class="note" style="margin:0">${deltaMode ? '기준에서 늘리거나 줄일 시간을 +1, -1처럼 적습니다. 기준 값은 그대로 남습니다.' : '학급당 주당 시간입니다. 파란 숫자는 적용 중인 증감입니다.'}</span></div>
-    <div class="wrap"><table class="grid"><thead><tr><th>과목 · 줄임말</th>${gh}<th>2시간 연속</th><th></th></tr></thead><tbody>${hrs}</tbody>
+  return `<div class="bar noprint"><div class="seg" role="group" aria-label="적을 값"><button data-act="dmode" data-v="0" aria-pressed="${!deltaMode}">기준 시수</button><button data-act="dmode" data-v="1" aria-pressed="${deltaMode}">증감</button></div>
+      <span class="muted">${deltaMode ? '기준에서 늘리거나 줄일 시간을 +1, -1처럼 적습니다. 기준 값은 그대로 남습니다.' : '학급당 주당 시간입니다. 파란 숫자는 적용 중인 증감입니다.'}</span>
+      <span class="sp"></span><button class="btn" data-act="addSubj">과목 추가</button></div>
+    <div class="pane tbl"><table class="grid"><thead><tr><th>과목 · 줄임말</th>${gradeHead()}<th>2시간 연속</th><th></th></tr></thead><tbody>${hrs}</tbody>
     <tfoot><tr><td>편성 합계</td>${sum.map((n, i) => `<td data-o="sum${i}">${n}</td>`).join('')}<td></td><td></td></tr>
-      <tr><td>여유 칸</td>${sum.map((n, i) => `<td data-o="spare${i}" class="${slots(i + 1) - n < 0 ? 'neg' : ''}">${slots(i + 1) - n}</td>`).join('')}<td></td><td></td></tr></tfoot></table></div>
-    <div class="row" style="margin-top:8px"><button class="btn" data-act="addSubj">과목 추가</button></div></section>
-  <section class="panel"><h2>3. 특별실</h2>
-    <div class="rooms">${rms}<button class="btn" data-act="addRoom">특별실 추가</button></div>
-    <p class="note">과학실, 체육관, 영어실처럼 한 시간에 한 학급만 쓸 수 있는 곳을 적습니다. 아래 수업 줄에서 쓸 곳을 고르면 특별실별 시간표가 만들어집니다. 한 곳을 여러 선생님이 함께 써도 됩니다.</p></section>
-  <section class="panel"><h2>4. 전담 교사, 협력강사, 특별실 사용</h2>
-    <div class="row" style="margin-bottom:6px"><input type="text" id="quick" placeholder="빠른 추가: 영어 34 2  (과목 · 학년 · 학급당 주 시수)" aria-label="빠른 추가"><button class="btn pri" data-act="quick">추가</button>
-      <span class="msg${quickOk ? ' ok' : ''}" data-o="quickMsg">${esc(quickMsg)}</span></div>
-    <div class="wrap"><table class="grid">
-    <thead><tr><th>이름</th><th>구분</th><th>과목</th><th>학년</th><th>학급당<br>주 시수</th><th>담당 반</th><th>특별실</th><th>시작 반</th><th>순서</th><th>하루<br>최대</th><th>수업 요일</th><th>주 합계</th><th>순서대로</th><th></th></tr></thead><tbody>${tch}</tbody></table></div>
-    <div class="row" style="margin-top:8px"><button class="btn" data-act="addT">줄 추가</button></div>
-    <p class="note">빠른 추가 칸에 "영어 34 2"처럼 적고 엔터를 누르면 3·4학년 영어를 학급마다 주 2시간 맡는 줄이 생깁니다. 이름을 앞에 붙여 "김영어 영어 34 2"로 적어도 됩니다.
-      담당 반은 비워 두면 그 학년 전체이고, "1-3"이나 "1,2,5"처럼 적으면 그 반만 맡습니다. 이름이 같은 줄은 한 사람으로 보고 시간이 겹치지 않게 합니다.
-      시작 반을 비워 두면 가장 잘 이어지는 반부터 시작합니다. 반 차례는 되도록 지키되, 자리가 없으면 다른 반을 먼저 넣고 돌아옵니다.</p></section>
-  <section class="panel"><h2>5. 저장과 불러오기</h2>
-    <div class="row">${EMBEDDED ? '' : '<button class="btn" data-act="export">파일로 내보내기</button>'}<button class="btn" data-act="import">파일 불러오기</button>
-      <button class="btn" data-act="unfix" data-o="unfix" ${nfix ? '' : 'disabled'}>고정한 칸 모두 풀기(${nfix})</button><button class="btn" data-act="unprot" data-o="unprot" ${nprot ? '' : 'disabled'}>보호 시간 모두 풀기(${nprot})</button>
-      <button class="btn x" data-act="reset" style="padding:4px 10px">예시 값으로 초기화</button></div>
+      <tr><td>여유 칸</td>${sum.map((n, i) => `<td data-o="spare${i}" class="${slots(i + 1) - n < 0 ? 'neg' : ''}">${slots(i + 1) - n}</td>`).join('')}<td></td><td></td></tr></tfoot></table></div>`;
+}
+function setRooms() {
+  const rms = state.rooms.map(r => `<span><input class="nm" type="text" id="rn_${r.id}" data-f="rname" data-r="${r.id}" value="${esc(r.name)}" aria-label="특별실 이름"><button class="btn x" data-act="delRoom" data-r="${r.id}" aria-label="${esc(r.name)} 삭제">×</button></span>`).join('');
+  return `<div class="pane pad"><div class="rooms">${rms}<button class="btn" data-act="addRoom">특별실 추가</button></div>
+    <p class="note">과학실, 체육관, 영어실처럼 한 시간에 한 학급만 쓸 수 있는 곳을 적습니다. '수업 줄'에서 쓸 곳을 고르면 특별실별 시간표가 만들어집니다. 한 곳을 여러 선생님이 함께 써도 됩니다.</p></div>`;
+}
+function setSave() {
+  const nfix = Object.keys(state.fixed).length, nprot = Object.keys(state.protect).length;
+  return `<div class="pane pad set"><h2>파일</h2>
+    <div class="bar">${EMBEDDED ? '' : '<button class="btn" data-act="export">파일로 내보내기</button>'}<button class="btn" data-act="import">파일 불러오기</button></div>
     <p class="note">${EMBEDDED ? '지금은 미리보기 화면이라 이 브라우저에만 임시 저장됩니다.'
-      : '바꾼 내용은 이 브라우저에 바로 저장됩니다. 위쪽의 저장 폴더를 지정하면 그 폴더의 ' + FILE + ' 파일에도 자동 저장되고, 날짜별 백업 파일이 하루 하나씩 남습니다.'}</p></section></div>`;
+      : '바꾼 내용은 이 브라우저에 바로 저장됩니다. 위쪽의 저장 폴더를 지정하면 그 폴더의 ' + FILE + ' 파일에도 자동 저장되고, 날짜별 백업 파일이 하루 하나씩 남습니다.'}</p>
+    <h2>한꺼번에 풀기</h2>
+    <div class="bar"><button class="btn" data-act="unfix" data-o="unfix" ${nfix ? '' : 'disabled'}>고정한 칸 모두 풀기(${nfix})</button><button class="btn" data-act="unprot" data-o="unprot" ${nprot ? '' : 'disabled'}>보호 시간 모두 풀기(${nprot})</button>
+      <button class="btn danger" data-act="reset">예시 값으로 초기화</button></div>
+    <p class="note">잘못 눌렀으면 위쪽의 되돌리기(Ctrl+Z)로 돌아갈 수 있습니다.</p></div>`;
+}
+const SET = { rows: setRows, classes: setClasses, hours: setHours, rooms: setRooms, save: setSave };
+function viewSetup() {
+  if (!SET[setTab]) setTab = 'rows';
+  return `<div class="bar noprint"><div class="seg" role="group" aria-label="설정 항목">${SETTABS.map(([id, nm]) => `<button data-act="stab" data-v="${id}" aria-pressed="${setTab === id}">${nm}</button>`).join('')}</div></div>${SET[setTab]()}`;
 }
 const VIEWS = { all: viewAll, teachers: viewTeachers, classes: viewClasses, rooms: viewRooms, setup: viewSetup };
 function route() { const h = location.hash.slice(1); return VIEWS[h] ? h : 'all'; }
+// 지금 작업에 필요한 판정을 다시 계산한다
+function prep() {
+  if (focusT && !teacher(focusT)) focusT = null;
+  const ok = k => { const [g, c, d, p] = k.split('-').map(Number); return c <= state.classes[g - 1] && p < state.periods[g - 1][d]; };
+  if (sel && !ok(sel)) sel = null;
+  if (drawer.kind === 'cell' && !ok(drawer.k)) drawer = { kind: '', k: '' };
+  if (mode !== 'move' || !focusT) mv = null;
+  smap = mode === 'swap' && sel ? swapInfo(sel) : {};
+  fmap = mode === 'find' ? findInfo() : {};
+}
 function render() {
-  const r = route();
+  const r = route(), view = $('#view');
   document.querySelectorAll('nav a').forEach(a => a.getAttribute('href') === '#' + r ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   if (!state.classes[classGrade - 1]) classGrade = state.classes.findIndex(n => n > 0) + 1 || 1;
-  $('#view').innerHTML = VIEWS[r]();
+  if (r !== lastRoute) { flash = null; resetPick(); drawer = { kind: '', k: '' }; }
+  const sc = r === lastRoute && view.querySelector('.mxwrap, .pane'), pos = sc ? [sc.scrollTop, sc.scrollLeft] : null;
+  const act = document.activeElement, fk = act?.dataset?.k, fid = view.contains(act) ? act.id : '';
+  prep();
+  view.innerHTML = VIEWS[r]();
+  renderDrawer(); fitMatrix(); renderStatus(); renderUndo();
+  const sc2 = pos && view.querySelector('.mxwrap, .pane'); if (sc2) { sc2.scrollTop = pos[0]; sc2.scrollLeft = pos[1]; }
+  if (fk) view.querySelector(`td[data-k="${fk}"]`)?.focus({ preventScroll: true });
+  else if (fid) document.getElementById(fid)?.focus({ preventScroll: true });
+  if (wantFocus) { wantFocus = false; $('#quick')?.focus(); }
+  lastRoute = r;
 }
 // 설정 화면에서 값을 바꿨을 때: 입력 칸은 그대로 두고 계산 값만 새로 쓴다. 통째로 다시 그리면 입력하던 칸의 초점이 사라진다.
 function refresh() {
@@ -227,12 +355,184 @@ function refresh() {
     else if (el.id !== 'quick' && el.value !== n.value) el.value = n.value;
     if (n.title) el.title = n.title;
   }
+  renderUndo();
 }
-function changed(settings, keepInputs) {
-  if (settings) state.sample = false;
+// kind: 'set' 설정이 바뀜(전체 다시 배치. '그대로 두기'를 켰으면 지난 배치 유지), 'keep' 칸 단위로 고침(지난 배치 유지), 'fresh' 처음부터
+function changed(kind, keepInputs) {
+  pushUndo();
+  if (kind === 'fresh' || (kind === 'set' && !state.hold)) delete state.base;
   state.savedAt = Date.now();
   generate(); keepInputs ? refresh() : render(); persist();
 }
+
+/* ---------- 되돌리기 ---------- */
+function pushUndo() { if (!snap) return; undo.push(snap); if (undo.length > 60) undo.shift(); redo.length = 0; }
+function renderUndo() { const u = $('#bUndo'), r = $('#bRedo'); if (u) u.disabled = !undo.length; if (r) r.disabled = !redo.length; }
+function timeTravel(from, to, word) {
+  if (!from.length) return;
+  let s = null; try { s = TT.normalize(JSON.parse(from.pop())); } catch {}
+  if (!s) return renderUndo();
+  to.push(snap); state = s; state.savedAt = Date.now();
+  resetPick(); drawer = { kind: '', k: '' };
+  generate(); flash = { cls: 'ok', txt: word }; render(); persist();
+}
+const undoIt = () => timeTravel(undo, redo, '한 단계 되돌렸습니다.');
+const redoIt = () => timeTravel(redo, undo, '되돌린 것을 다시 했습니다.');
+
+/* ---------- 맞바꾸기 ---------- */
+const sameLesson = (a, b) => (a.s || null) === (b.s || null) && (a.t || null) === (b.t || null) && (a.memo || '') === (b.memo || '');
+// 고른 칸(k1)과 같은 반의 다른 칸을 맞바꿀 수 있는지: 두 수업이 서로의 자리에 들어갈 수 있어야 한다
+function swapInfo(k1) {
+  const [g, c] = k1.split('-').map(Number), A = plan.grid[k1] || {}, out = {}, cache = {};
+  const slotsFor = v => cache[(v.t || '') + '|' + (v.r || '')] ||= TT.findSlots(state, plan, { t: v.t || null, r: v.r || '', classes: [[g, c]], swap: true });
+  for (let d = 0; d < 5; d++) for (let p = 0; p < state.periods[g - 1][d]; p++) {
+    const k2 = key(g, c, d, p); if (k2 === k1) continue;
+    const B = plan.grid[k2] || {};
+    if (sameLesson(A, B)) { out[k2] = { lv: 'no', why: '같은 수업이라 바꿀 것이 없음' }; continue; }
+    const x = slotsFor(A)[k2], y = slotsFor(B)[k1];
+    if (!x || !y) { out[k2] = { lv: 'no', why: '수업이 없는 칸' }; continue; }
+    const lv = x.lv === 'no' || y.lv === 'no' ? 'no' : x.lv === 'move' || y.lv === 'move' ? 'move' : 'ok';
+    out[k2] = { lv, why: lv === 'ok' ? '' : [x, y].filter(z => z.lv === lv).map(z => z.why).join(' · ') };
+  }
+  return out;
+}
+function fixOf(k) {
+  const v = plan.grid[k] || {}, e = { s: v.s || null, t: v.s && v.t ? v.t : null, memo: v.memo || '' }, r = state.fixed[k]?.r;
+  if (e.s && r !== undefined) e.r = r;
+  return e;
+}
+function doSwap(k1, k2) {
+  const a = fixOf(k1), b = fixOf(k2), old = plan;
+  state.fixed[k1] = b; state.fixed[k2] = a; sel = null;
+  changed('keep');
+  const n = moved(old, plan, new Set([k1, k2]));
+  flash = { cls: 'ok', k: k2, txt: `${cellName(k1)}와 ${cellName(k2).split(' ').slice(1).join(' ')}를 맞바꿨습니다.` + (n ? ` 다른 수업 ${n}시간이 함께 자리를 옮겼습니다.` : '') + ' 되돌리기(Ctrl+Z)로 취소할 수 있습니다.' };
+  renderStatus();
+}
+
+/* ---------- 빈 곳 찾기 ---------- */
+function findInfo() {
+  const t = teacher(focusT);
+  let classes = null;
+  if (findCls) { const [g, c] = findCls.split('-').map(Number); if (c <= state.classes[g - 1]) classes = [[g, c]]; else findCls = ''; }
+  if (!classes && t) { const cl = TT.classesOf(state, t); if (cl.length) classes = cl; }
+  return TT.findSlots(state, plan, { t: t ? t.id : null, classes });
+}
+function doInsert(k) {
+  const t = teacher(focusT), cls = classOf(k), old = plan;
+  if (!subj(t.subj)) { flash = { cls: 'no', txt: `${t.name} 줄에 과목이 없습니다. 설정에서 과목을 골라 주세요.` }; return renderStatus(); }
+  const count = pl => Object.entries(pl.grid).filter(([x, v]) => v.t === t.id && classOf(x) === cls).length;
+  const n0 = count(plan);
+  state.fixed[k] = { s: t.subj, t: t.id, memo: '' };
+  changed('keep');
+  const n1 = count(plan), n = moved(old, plan, new Set([k]));
+  flash = { cls: 'ok', k, txt: `${cellName(k)}에 ${t.name} 수업을 넣었습니다(이 반 주 ${n1}시간${n1 === n0 ? ', 원래 있던 한 시간이 이 자리로 옮겨 왔습니다' : ''}).` + (n ? ` 다른 수업 ${n}시간이 자리를 옮겼습니다.` : '') };
+  renderStatus();
+}
+
+/* ---------- 옮기기 ---------- */
+// 줄 t를 cur(시작 반·요일·교시·순서)에서 시작하도록 놓아 본다.
+// 먼저 이 줄만 놓아 자리를 정하고, 나머지 줄은 지난 자리에 두되 이 줄과 부딪히는 수업만 새 자리를 찾게 한다.
+function movePlan(t, cur) {
+  const row = { ...t, start: cur.idx + 1, sd: cur.d + 1, sp: cur.p + 1, dir: cur.dir };
+  const solo = TT.generate({ ...state, base: null, teachers: state.teachers.map(x => x.id === t.id ? row : { ...x, h: 0 }) }, true);
+  const mine = new Set(), busy = new Set();
+  for (const [k, v] of Object.entries(solo.grid)) if (v.t === t.id && !v.m) { mine.add(k); busy.add(timeOf(k)); }
+  const res = TT.resKeys(state, row), base = {};
+  for (const [k, v] of Object.entries(state.base || {})) {
+    const i = v.indexOf('|'), tid = i < 0 ? '' : v.slice(i + 1);
+    if (tid === t.id || mine.has(k)) continue;
+    if (tid && busy.has(timeOf(k))) { const o = teacher(tid); if (o && TT.resKeys(state, o).some(r => res.includes(r))) continue; }
+    base[k] = v;
+  }
+  for (const k of mine) base[k] = row.subj + '|' + t.id;
+  const pl = TT.generate({ ...state, base, teachers: state.teachers.map(x => x.id === t.id ? row : x) });
+  const chg = new Set();
+  for (const [k, v] of Object.entries(pl.grid)) if (v.t && v.t !== t.id && plan.grid[k]?.t !== v.t) chg.add(k);
+  return { plan: pl, n: chg.size, chg };
+}
+// 이 줄이 수업할 수 있는 (요일, 교시) 차례
+function moveSlots(t) {
+  const cl = TT.classesOf(state, t), out = [];
+  for (let d = 0; d < 5; d++) if (t.days[d]) { const m = Math.max(0, ...cl.map(([g]) => state.periods[g - 1][d])); for (let p = 0; p < m; p++) out.push([d, p]); }
+  return out;
+}
+// 지금 배치에서 이 줄이 시작하는 자리
+function rowStart(t) {
+  const cl = TT.classesOf(state, t), off = t.sd ? t.sd - 1 : plan.rows[t.id]?.off || 0;
+  let best = null;
+  for (const [k, v] of Object.entries(plan.grid)) if (v.t === t.id) {
+    const [g, c, d, p] = k.split('-').map(Number), w = (d - off + 5) % 5 * 10 + p;
+    if (!best || w < best.w) best = { w, d, p, idx: Math.max(0, cl.findIndex(([a, b]) => a === g && b === c)) };
+  }
+  return best ? { idx: best.idx, d: best.d, p: best.p, dir: mvDir } : { idx: 0, d: t.days.indexOf(true), p: 0, dir: mvDir };
+}
+function curAt(t, k) {
+  const [g, c, d, p] = k.split('-').map(Number), idx = TT.classesOf(state, t).findIndex(([a, b]) => a === g && b === c);
+  if (idx < 0) return `${t.name} 줄이 맡지 않는 학급입니다(${g}-${c}).`;
+  if (!t.days[d]) return `${DAYS[d]}요일은 ${t.name} 줄의 수업 요일이 아닙니다.`;
+  return { idx, d, p, dir: mvDir };
+}
+const sameCur = (a, b) => a.idx === b.idx && a.d === b.d && a.p === b.p && a.dir === b.dir;
+function showMove(cur, pin) {
+  const t = teacher(focusT); if (!t) return;
+  const r = movePlan(t, cur);
+  mv = { cur, pin, plan: r.plan, n: r.n, chg: r.chg };
+  hover = null; flash = null; paint(); renderStatus();
+}
+function nudge(di, ds, flip) {
+  const t = teacher(focusT); if (!t) return;
+  const n = TT.classesOf(state, t).length; if (!n) return;
+  const cur = mv ? { ...mv.cur } : rowStart(t);
+  if (di) cur.idx = ((cur.idx + di) % n + n) % n;
+  if (ds) { const sl = moveSlots(t); if (!sl.length) return; let i = sl.findIndex(([d, p]) => d === cur.d && p === cur.p); i = i < 0 ? 0 : ((i + ds) % sl.length + sl.length) % sl.length; [cur.d, cur.p] = sl[i]; }
+  if (flip) cur.dir = mvDir = -cur.dir;
+  showMove(cur, true);
+}
+function cancelMove() { mv = null; hover = null; paint(); renderStatus(); }
+function commitMove() {
+  const t = teacher(focusT); if (!t || !mv) return;
+  const { cur, n } = mv, cl = TT.classesOf(state, t), [g, c] = cl[cur.idx] || [];
+  t.start = cur.idx + 1; t.sd = cur.d + 1; t.sp = cur.p + 1; t.dir = cur.dir;
+  state.base = TT.baseOf(mv.plan); state.sample = false; mv = null;
+  changed('keep');
+  flash = { cls: 'ok', k: key(g, c, cur.d, cur.p), txt: `${t.name} 줄을 ${g}-${c} ${DAYS[cur.d]} ${cur.p + 1}교시부터 시작하도록 정했습니다.` + (n ? ` 다른 수업 ${n}시간이 자리를 옮겼습니다.` : '') + ' 되돌리기(Ctrl+Z)로 취소할 수 있습니다.' };
+  renderStatus();
+}
+
+/* ---------- 칸 누르기 ---------- */
+function cellClick(k, inMatrix) {
+  if (!inMatrix || mode === 'edit') return openCell(k);
+  const v = plan.grid[k] || {};
+  hover = null;
+  if (mode === 'swap') {
+    if (sel === k) { sel = null; return render(); }
+    if (!sel || classOf(sel) !== classOf(k)) {
+      if (sel) flash = { cls: 'move', k, txt: '맞바꾸기는 같은 반 안에서만 됩니다. 방금 누른 칸을 첫 칸으로 다시 골랐습니다.' };
+      sel = k; return render();
+    }
+    const m = smap[k];
+    if (!m || m.lv === 'no') { flash = { cls: 'no', k, txt: `${cellName(k)}: 맞바꿀 수 없습니다(${m ? m.why : '수업이 없는 칸'}).` }; return renderStatus(); }
+    return doSwap(sel, k);
+  }
+  if (mode === 'move') {
+    const t = teacher(focusT);
+    if (!t) {
+      if (v.t && teacher(v.t)) { focusT = v.t; mvDir = teacher(v.t).dir; mv = null; flash = { k, txt: statusAfterPick() }; }
+      else flash = { cls: 'move', k, txt: '옮길 줄을 먼저 고르세요. 위의 줄 이름이나 표에 있는 그 줄의 수업을 누르면 됩니다.' };
+      return render();
+    }
+    const cur = curAt(t, k);
+    if (typeof cur === 'string') { flash = { cls: 'no', k, txt: cur }; return renderStatus(); }
+    if (mv && mv.pin && sameCur(mv.cur, cur)) return commitMove();
+    return showMove(cur, true);
+  }
+  const m = fmap[k], t = teacher(focusT);
+  if (!m || m.lv === 'no') { flash = { cls: 'no', k, txt: `${cellName(k)}: 넣을 수 없습니다(${m ? m.why : '고른 학급이 아님'}).` }; return renderStatus(); }
+  if (!t) return openCell(k);
+  doInsert(k);
+}
+const statusAfterPick = () => `${teacher(focusT).name} 줄을 골랐습니다. 시작할 칸에 마우스를 올리면 미리 보이고, 누르면 그 자리에 잡아 둡니다. 방향키로 한 칸씩 밀 수 있습니다.`;
 
 /* ---------- 저장: localStorage + 지정 폴더 ---------- */
 let dirHandle = null, pendingHandle = null, folderMsg = '', saveTimer = 0, lsOk = true;
@@ -246,11 +546,11 @@ function persist() {
 const hhmm = ms => ms ? new Date(ms).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '저장한 적 없음';
 function renderSave() {
   const t = state.savedAt ? new Date(state.savedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '';
-  let h = lsOk ? `<span>${t ? '브라우저 저장 ' + t : ''}</span>` : '<span style="color:var(--warn)">브라우저에 저장하지 못했습니다. 파일로 내보내 두세요.</span>';
+  let h = lsOk ? (t ? `<span>브라우저 저장 ${t}</span>` : '') : '<span class="bad">브라우저에 저장하지 못했습니다. 파일로 내보내 두세요.</span>';
   if (FS_OK) {
-    if (dirHandle) h += `<span style="color:var(--ok)">폴더 「${esc(dirHandle.name)}」 ${esc(folderMsg)}</span><button class="btn" data-act="folder">폴더 바꾸기</button>`;
-    else if (pendingHandle) h += `<button class="btn pri" data-act="refolder">폴더 「${esc(pendingHandle.name)}」 다시 연결</button>`;
-    else h += `<button class="btn pri" data-act="folder">저장 폴더 지정</button>`;
+    if (dirHandle) h += `<span class="ok">폴더 「${esc(dirHandle.name)}」 ${esc(folderMsg)}</span><button class="btn small" data-act="folder">폴더 바꾸기</button>`;
+    else if (pendingHandle) h += `<button class="btn small" data-act="refolder">폴더 「${esc(pendingHandle.name)}」 다시 연결</button>`;
+    else h += `<button class="btn small" data-act="folder">저장 폴더 지정</button>`;
   } else if (!EMBEDDED) h += '<span>폴더 자동 저장은 크롬·엣지에서만 됩니다</span>';
   $('#save').innerHTML = h;
 }
@@ -302,7 +602,7 @@ async function useFolder(h) {
   }
   dirHandle = h; pendingHandle = null;
   try { await idb('readwrite', s => s.put(h, 'dir')); } catch {}
-  if (load && loadState(data)) { generate(); render(); saveLocal(); }
+  if (load) { const old = snap; if (loadState(data)) { if (old) { undo.push(old); redo.length = 0; } generate(); render(); saveLocal(); } }
   await writeFolder();
 }
 async function pickFolder() {
@@ -314,49 +614,79 @@ async function reconnect() {
   renderSave();
 }
 
-/* ---------- 대화상자 ---------- */
-const dlg = $('#dlg');
+/* ---------- 물음 창, 서랍 ---------- */
+const dlg = $('#dlg'), drw = $('#drawer');
 // 답: 예 true, 아니오 false, 그냥 닫음(Esc) null
 function ask(title, body, yes, no) {
   return new Promise(res => {
-    dlg.innerHTML = `<h2>${esc(title)}</h2><p style="margin:0">${esc(body)}</p><div class="row">${no ? `<button class="btn" value="no">${esc(no)}</button>` : ''}<button class="btn pri" value="yes" autofocus>${esc(yes)}</button></div>`;
+    dlg.innerHTML = `<h2>${esc(title)}</h2><p>${esc(body)}</p><div class="row">${no ? `<button class="btn" value="no">${esc(no)}</button>` : ''}<button class="btn primary" value="yes" autofocus>${esc(yes)}</button></div>`;
     dlg.onclick = e => { const b = e.target.closest('button'); if (b) { dlg.close(); res(b.value === 'yes'); } };
     dlg.oncancel = () => res(null);
-    dlg.onkeydown = null;
     dlg.showModal();
   });
 }
-function editCell(k) {
-  const [g, c, d, p] = k.split('-').map(Number);
-  if (!(c <= state.classes[g - 1] && p < state.periods[g - 1][d])) return;
-  const v = plan.grid[k] || {}, fx = state.fixed[k], pr = state.protect[k];
+function cellForm(k) {
+  const [g, c, d, p] = k.split('-').map(Number), v = plan.grid[k] || {}, fx = state.fixed[k], pr = state.protect[k], x = cellInfo(g, c, d, p);
   const rsel = fx && fx.r !== undefined ? fx.r || '-' : '';
   const opt = (val, txt, cur) => `<option value="${val}" ${val === cur ? 'selected' : ''}>${esc(txt)}</option>`;
-  dlg.innerHTML = `<h2>${g}학년 ${c}반 · ${DAYS[d]}요일 ${p + 1}교시</h2>
-    <label>과목<select id="eS"><option value="">비워 두기(여유)</option>${state.subjects.map(s => opt(s.id, s.name, v.s)).join('')}</select></label>
-    <label>수업하는 사람<select id="eT"><option value="">담임</option>${state.teachers.map(t => opt(t.id, `${t.name} (${KIND[kc(t)]})`, v.t)).join('')}</select></label>
-    <label>특별실<select id="eR">${opt('', '정해 둔 대로', rsel)}${opt('-', '쓰지 않음', rsel)}${state.rooms.map(r => opt(r.id, r.name, rsel)).join('')}</select></label>
-    <label>메모 (외부 강의 이름 등)<input type="text" id="eM" maxlength="30" value="${esc(v.memo || '')}"></label>
-    <label>보호 시간 (통합학급 수업처럼 전담·강사 수업을 넣지 않을 시간)<select id="eP">${opt('', '보호하지 않음', pr?.lv || '')}${opt('soft', '가능하면 넣지 않기', pr?.lv || '')}${opt('hard', '절대 넣지 않기', pr?.lv || '')}</select></label>
-    <label>보호하는 이유<input type="text" id="ePM" maxlength="30" value="${esc(pr?.memo || '')}" placeholder="예: 통합학급 국어"></label>
-    <p class="note">과목이나 사람을 바꿔 저장하면 이 칸은 고정되고 나머지가 여기에 맞춰 다시 배치됩니다. 보호 시간만 정하면 고정하지 않고 전담·강사 수업만 다른 자리로 옮깁니다.</p>
-    <div class="row">${fx ? '<button class="btn" value="auto">고정 풀기</button>' : ''}<button class="btn" value="x">취소</button><button class="btn pri" value="ok">저장</button></div>`;
-  $('#eT').onchange = e => { const t = teacher(e.target.value); if (t && subj(t.subj)) $('#eS').value = t.subj; };
-  const done = val => {
-    if (val === 'ok') {
-      const s = subj($('#eS').value) ? $('#eS').value : null, t = s && teacher($('#eT').value) ? $('#eT').value : null;
-      const rv = $('#eR').value, memo = $('#eM').value.trim().slice(0, 30), lv = $('#eP').value;
-      if (lv === 'soft' || lv === 'hard') state.protect[k] = { lv, memo: $('#ePM').value.trim().slice(0, 30) }; else delete state.protect[k];
-      const same = (v.s || null) === s && (v.t || null) === t && !rv && memo === (v.memo || '');
-      if (fx || !same) { const e = { s, t, memo }; if (s && rv) e.r = rv === '-' ? '' : room(rv) ? rv : ''; state.fixed[k] = e; }
-    }
-    if (val === 'auto') delete state.fixed[k];
-    dlg.close(); if (val !== 'x') changed(false);
-  };
-  dlg.onclick = e => { const b = e.target.closest('button'); if (b) done(b.value); };
-  dlg.onkeydown = e => { if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); done('ok'); } };
-  dlg.oncancel = null;
-  dlg.showModal();
+  return `<button class="btn small close" data-act="closeDrawer">닫기 (Esc)</button>
+    <h2>${g}학년 ${c}반<small>${DAYS[d]}요일 ${p + 1}교시</small></h2>
+    <p class="now">지금: ${esc(x.title.split(' · ').slice(1).join(' · '))}${fx ? ' · 직접 고정한 칸' : ''}</p>
+    <label class="field">과목<select id="eS"><option value="">비워 두기(여유)</option>${state.subjects.map(s => opt(s.id, s.name, v.s)).join('')}</select></label>
+    <label class="field">수업하는 사람<select id="eT"><option value="">담임</option>${state.teachers.map(t => opt(t.id, `${t.name} (${KIND[kc(t)]})`, v.t)).join('')}</select></label>
+    <label class="field">특별실<select id="eR">${opt('', '정해 둔 대로', rsel)}${opt('-', '쓰지 않음', rsel)}${state.rooms.map(r => opt(r.id, r.name, rsel)).join('')}</select></label>
+    <label class="field">메모 (외부 강의 이름 등)<input type="text" id="eM" maxlength="30" value="${esc(v.memo || '')}"></label>
+    <h3>보호 시간</h3>
+    <label class="field">통합학급 수업처럼 전담·강사 수업을 넣지 않을 시간<select id="eP">${opt('', '보호하지 않음', pr?.lv || '')}${opt('soft', '가능하면 넣지 않기', pr?.lv || '')}${opt('hard', '절대 넣지 않기', pr?.lv || '')}</select></label>
+    <label class="field">보호하는 이유<input type="text" id="ePM" maxlength="30" value="${esc(pr?.memo || '')}" placeholder="예: 통합학급 국어"></label>
+    <p class="note">과목이나 사람을 바꿔 저장하면 이 칸은 고정되고, 여기에 걸리는 수업만 다른 자리로 옮깁니다. 보호 시간만 정하면 고정하지 않고 전담·강사 수업만 비켜 갑니다.</p>
+    <div class="foot">${fx ? '<button class="btn" data-act="autoCell">고정 풀기</button>' : ''}<button class="btn primary" data-act="saveCell">저장 (Enter)</button></div>`;
+}
+function checkList() {
+  const sp = [];
+  for (let g = 1; g <= G; g++) { const s = plan.spare[g - 1]; if (s) sp.push(`<span class="chip ${s.plan < 0 ? 'bad' : 'info'}">${g}학년 ${s.lo === s.hi ? s.lo : s.lo + '~' + s.hi}칸</span>`); }
+  return `<button class="btn small close" data-act="closeDrawer">닫기 (Esc)</button><h2>배치 점검</h2>
+    <h3>경고 ${plan.warn.length}건</h3>${plan.warn.length ? `<ul class="msgs">${plan.warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : '<p>경고가 없습니다.</p>'}
+    ${plan.bad.size ? `<h3>같은 시간 겹침</h3><p>${plan.bad.size}칸이 겹칩니다. 표에서 빨간 테두리로 표시됩니다.</p>` : ''}
+    <h3>학년별 여유 칸(학급마다)</h3><div class="bar">${sp.join('') || '<span class="muted">학급이 없습니다.</span>'}</div>
+    <h3>직접 정한 것</h3><p>고정한 칸 ${Object.keys(state.fixed).length}칸 · 보호 시간 ${Object.keys(state.protect).length}칸</p>`;
+}
+function renderDrawer() {
+  const on = !!drawer.kind, key2 = drawer.kind + drawer.k;
+  document.body.classList.toggle('drawer-open', on);
+  drw.hidden = !on;
+  if (!on) { drw.innerHTML = ''; drw._k = ''; return; }
+  if (drawer.kind === 'cell' && drw._k === key2) return;   // 적던 내용을 지우지 않는다
+  drw.innerHTML = drawer.kind === 'cell' ? cellForm(drawer.k) : checkList();
+  drw._k = drawer.kind === 'cell' ? key2 : '';
+}
+function openCell(k) {
+  const [g, c, d, p] = k.split('-').map(Number);
+  if (!(c <= state.classes[g - 1] && p < state.periods[g - 1][d])) return;
+  drawer = { kind: 'cell', k }; drw._k = '';
+  render(); $('#eS')?.focus();
+}
+function closeDrawer() {
+  if (!drawer.kind) return;
+  const k = drawer.k; drawer = { kind: '', k: '' };
+  render(); if (k) $(`#view td[data-k="${k}"]`)?.focus({ preventScroll: true });
+}
+function saveCell(auto) {
+  const k = drawer.k; if (drawer.kind !== 'cell' || !k) return;
+  const v = plan.grid[k] || {}, fx = state.fixed[k], old = plan;
+  if (auto) delete state.fixed[k];
+  else {
+    const s = subj($('#eS').value) ? $('#eS').value : null, t = s && teacher($('#eT').value) ? $('#eT').value : null;
+    const rv = $('#eR').value, memo = $('#eM').value.trim().slice(0, 30), lv = $('#eP').value;
+    if (lv === 'soft' || lv === 'hard') state.protect[k] = { lv, memo: $('#ePM').value.trim().slice(0, 30) }; else delete state.protect[k];
+    const same = (v.s || null) === s && (v.t || null) === t && !rv && memo === (v.memo || '');
+    if (fx || !same) { const e = { s, t, memo }; if (s && rv) e.r = rv === '-' ? '' : room(rv) ? rv : ''; state.fixed[k] = e; }
+  }
+  drawer = { kind: '', k: '' };
+  changed('keep');
+  const n = moved(old, plan, new Set([k]));
+  flash = { cls: 'ok', k, txt: `${cellName(k)} 칸을 ${auto ? '자동 배치로 돌렸습니다' : '저장했습니다'}.` + (n ? ` 다른 수업 ${n}시간이 함께 자리를 옮겼습니다.` : '') };
+  renderStatus(); $(`#view td[data-k="${k}"]`)?.focus({ preventScroll: true });
 }
 
 /* ---------- 표 내보내기 ---------- */
@@ -408,7 +738,7 @@ function nextColor() {
   for (const t of state.teachers) used[((t.color % NCOL) + NCOL) % NCOL]++;
   return used.indexOf(Math.min(...used));
 }
-const newRow = o => ({ id: uid('t'), name: '새 교사', kind: 'jd', subj: state.subjects[0]?.id ?? null, grades: [], h: 1, color: nextColor(), room: '', cls: '', start: 0, dir: 1, maxDay: 0, days: [true, true, true, true, true], ...o });
+const newRow = o => ({ id: uid('t'), name: '새 교사', kind: 'jd', subj: state.subjects[0]?.id ?? null, grades: [], h: 1, color: nextColor(), room: '', cls: '', start: 0, sd: 0, sp: 0, dir: 1, maxDay: 0, days: [true, true, true, true, true], ...o });
 // "영어 34 2", "김영어 영어 3-4 2시간", "체육 34 1 체육관"처럼 한 줄로 적은 것을 수업 줄로 바꾼다. 못 읽으면 안내 글을 돌려준다.
 function parseQuick(txt) {
   txt = String(txt).trim().replace(/\s+/g, ' ');
@@ -418,7 +748,7 @@ function parseQuick(txt) {
     for (const nm of [s.name, s.name.replace(/\s/g, '')]) { const i = txt.indexOf(nm); if (i >= 0 && !sj) { sj = s; at = i; len = nm.length; } }
   }
   if (!sj) { const tok = txt.split(' '), i = tok.findIndex(w => state.subjects.some(s => s.short === w)); if (i >= 0) { sj = state.subjects.find(s => s.short === tok[i]); at = tok.slice(0, i).join(' ').length + (i ? 1 : 0); len = tok[i].length; } }
-  if (!sj) return `"${txt}"에서 과목을 찾지 못했습니다. 2번 표에 있는 과목 이름을 넣어 주세요. 예: 영어 34 2`;
+  if (!sj) return `"${txt}"에서 과목을 찾지 못했습니다. '주당 시수' 표에 있는 과목 이름을 넣어 주세요. 예: 영어 34 2`;
   const name = txt.slice(0, at).trim().slice(0, 20), o = { subj: sj.id };
   let grades = null, h = null;
   for (const w of txt.slice(at + len).trim().split(' ').filter(Boolean)) {
@@ -438,19 +768,26 @@ function parseQuick(txt) {
 function quickAdd() {
   const el = $('#quick'), r = parseQuick(el.value);
   if (typeof r === 'string') { quickMsg = r; quickOk = false; refresh(); el.focus?.(); return; }
-  state.teachers.push(r); quickOk = true; quickMsg = `${r.name} 줄을 추가했습니다(${r.grades.join('·')}학년, 학급당 주 ${r.h}시간).`;
-  changed(true); $('#quick')?.focus?.();
+  state.teachers.push(r); state.sample = false; quickOk = true;
+  quickMsg = `${r.name} 줄을 추가했습니다(${r.grades.join('·')}학년, 학급당 주 ${r.h}시간).`;
+  changed('set'); const q = $('#quick'); if (q) { q.value = ''; q.focus(); }
 }
+const KEEPS = new Set(['sname', 'sshort', 'rname', 'tname', 'hold']);                   // 배치를 다시 하지 않아도 되는 값
+const REPLACE = new Set(['tstart', 'tsd', 'tsp', 'tdir', 'tmax', 'tday']);             // 그 줄을 다시 놓아야 하는 값
 document.addEventListener('change', e => {
-  const el = e.target, f = el.dataset.f; if (!f) return;
+  const el = e.target, f = el.dataset.f;
+  if (el.id === 'eT') { const t = teacher(el.value); if (t && subj(t.subj)) $('#eS').value = t.subj; return; }
+  if (!f) return;
+  if (f === 'fclass') { findCls = el.value; flash = null; return render(); }
   const g = +el.dataset.g, s = subj(el.dataset.s), t = teacher(el.dataset.t), r = room(el.dataset.r);
   const n = (lo, hi, def = 0) => TT.int(el.value, lo, hi, def);
   if ((f[0] === 's' && !s) || (f[0] === 't' && !t) || (f[0] === 'r' && !r)) return;
   if (f === 'classes') state.classes[g] = n(0, 20);
   else if (f === 'periods') state.periods[g][+el.dataset.d] = n(0, P);
   else if (f === 'lunch') state.lunch[g] = n(1, P, 4);
-  else if (f === 'hours') state.hours[s.id][g] = n(0, 12);
-  else if (f === 'delta') state.delta[s.id][g] = n(-9, 9);
+  else if (f === 'hours') state.hours[el.dataset.s][g] = n(0, 12);
+  else if (f === 'delta') state.delta[el.dataset.s][g] = n(-9, 9);
+  else if (f === 'hold') state.hold = el.checked;
   else if (f === 'sname') s.name = el.value.trim().slice(0, 20) || s.name;
   else if (f === 'sshort') s.short = [...el.value.trim()].slice(0, 2).join('') || [...s.name][0];
   else if (f === 'sblock') s.block = el.checked;
@@ -460,41 +797,58 @@ document.addEventListener('change', e => {
   else if (f === 'tsubj') { if (subj(el.value)) t.subj = el.value; }
   else if (f === 'th') t.h = n(0, 6);
   else if (f === 'tgrades') t.grades = parseGrades(el.value);
-  else if (f === 'tgrade') { if (g >= 1 && g <= G) t.grades = el.checked ? [...new Set([...t.grades, g])].sort((a, b) => a - b) : t.grades.filter(x => x !== g); }
   else if (f === 'tcls') t.cls = el.value.replace(/[^\d,~\- ]/g, '').trim().slice(0, 30);
   else if (f === 'troom') t.room = room(el.value) ? el.value : '';
   else if (f === 'tstart') t.start = n(0, 20);
+  else if (f === 'tsd') t.sd = n(0, 5);
+  else if (f === 'tsp') t.sp = n(0, P);
   else if (f === 'tdir') t.dir = el.value === '-1' ? -1 : 1;
   else if (f === 'tmax') t.maxDay = n(0, P);
   else if (f === 'tday') { const d = +el.dataset.d; if (d >= 0 && d < 5) { t.days[d] = el.checked; if (!t.days.some(Boolean)) t.days[d] = true; } }
   else return;
-  changed(true, true);
+  if (f !== 'hold') state.sample = false;
+  if (REPLACE.has(f)) dropBase(t.id);
+  changed(KEEPS.has(f) ? 'keep' : 'set', true);
 });
 document.addEventListener('click', async e => {
-  const td = e.target.closest('[data-k]'); if (td) return editCell(td.dataset.k);
+  const td = e.target.closest('td[data-k]');
+  if (td) { flash = null; return cellClick(td.dataset.k, !!td.closest('.mx')); }
   const b = e.target.closest('[data-act]'); if (!b) return;
-  const a = b.dataset.act;
-  if (a === 'focus') { focusT = b.dataset.t && focusT !== b.dataset.t ? b.dataset.t : null; render(); }
+  const a = b.dataset.act; flash = null; hover = null;
+  if (a === 'mode') { if (MODES.some(m => m[0] === b.dataset.v)) mode = b.dataset.v; resetPick(); drawer = { kind: '', k: '' }; render(); }
+  else if (a === 'focus') { focusT = b.dataset.t && focusT !== b.dataset.t ? b.dataset.t : null; mv = null; if (teacher(focusT)) mvDir = teacher(focusT).dir; render(); }
+  else if (a === 'unsel') { sel = null; render(); }
+  else if (a === 'mvOk') commitMove();
+  else if (a === 'mvFlip') nudge(0, 0, true);
+  else if (a === 'mvCancel') cancelMove();
+  else if (a === 'mvAuto') { const t = teacher(focusT); if (t) { t.start = t.sd = t.sp = 0; dropBase(t.id); changed('keep'); flash = { cls: 'ok', txt: `${t.name} 줄을 자동 배치로 돌렸습니다. 다른 수업은 그대로 두고 빈 곳에 다시 놓았습니다.` }; renderStatus(); } }
+  else if (a === 'check') { drawer = drawer.kind === 'check' ? { kind: '', k: '' } : { kind: 'check', k: '' }; render(); }
+  else if (a === 'closeDrawer') closeDrawer();
+  else if (a === 'saveCell') saveCell(false);
+  else if (a === 'autoCell') saveCell(true);
+  else if (a === 'undo') undoIt();
+  else if (a === 'redo') redoIt();
+  else if (a === 'fresh') { const old = plan; changed('fresh'); const n = moved(old, plan); flash = { cls: 'ok', txt: `처음부터 다시 배치했습니다(달라진 수업 ${n}시간). 직접 고정한 칸은 그대로입니다. 되돌리기(Ctrl+Z)로 돌아갈 수 있습니다.` }; renderStatus(); }
   else if (a === 'grade') { classGrade = +b.dataset.g; render(); }
+  else if (a === 'stab') { setTab = b.dataset.v; wantFocus = true; render(); }
   else if (a === 'dmode') { deltaMode = b.dataset.v === '1'; render(); }
-  else if (a === 'addSubj') { const id = uid('s'); state.subjects.push({ id, name: '새 과목', short: '새', block: false }); state.hours[id] = [0,0,0,0,0,0]; state.delta[id] = [0,0,0,0,0,0]; changed(true); }
+  else if (a === 'addSubj') { const id = uid('s'); state.subjects.push({ id, name: '새 과목', short: '새', block: false }); state.hours[id] = [0,0,0,0,0,0]; state.delta[id] = [0,0,0,0,0,0]; state.sample = false; changed('keep'); $('#sn_' + id)?.select(); }
   else if (a === 'delSubj') {
     const s = subj(b.dataset.s); if (!s) return;
-    if (!await ask(`${s.name} 과목을 지울까요?`, '이 과목을 맡은 교사와 고정한 칸도 함께 지워집니다.', '지우기', '취소')) return;
+    if (!await ask(`${s.name} 과목을 지울까요?`, '이 과목을 맡은 수업 줄과 고정한 칸도 함께 지워집니다.', '지우기', '취소')) return;
     state.subjects = state.subjects.filter(x => x !== s); delete state.hours[s.id]; delete state.delta[s.id];
     state.teachers = state.teachers.filter(t => t.subj !== s.id);
     for (const k in state.fixed) { const v = state.fixed[k]; if (v.s === s.id) delete state.fixed[k]; else if (v.t && !teacher(v.t)) v.t = null; }
-    if (focusT && !teacher(focusT)) focusT = null;
-    changed(true);
+    state.sample = false; changed('set');
   }
-  else if (a === 'addT') { state.teachers.push(newRow({})); quickMsg = ''; changed(true); }
+  else if (a === 'addT') { const r = newRow({}); state.teachers.push(r); quickMsg = ''; state.sample = false; changed('set'); $('#tn_' + r.id)?.select(); }
   else if (a === 'quick') quickAdd();
   else if (a === 'delT') {
     state.teachers = state.teachers.filter(t => t.id !== b.dataset.t);
     for (const k in state.fixed) if (state.fixed[k].t === b.dataset.t) delete state.fixed[k];
-    if (focusT === b.dataset.t) focusT = null; quickMsg = ''; changed(true);
+    quickMsg = ''; state.sample = false; changed('set');
   }
-  else if (a === 'addRoom') { state.rooms.push({ id: uid('r'), name: '새 특별실' }); changed(true); }
+  else if (a === 'addRoom') { const id = uid('r'); state.rooms.push({ id, name: '새 특별실' }); state.sample = false; changed('keep'); $('#rn_' + id)?.select(); }
   else if (a === 'delRoom') {
     const r = room(b.dataset.r); if (!r) return;
     const n = state.teachers.filter(t => t.room === r.id).length;
@@ -502,33 +856,79 @@ document.addEventListener('click', async e => {
     state.rooms = state.rooms.filter(x => x !== r);
     for (const t of state.teachers) if (t.room === r.id) t.room = '';
     for (const v of Object.values(state.fixed)) if (v.r === r.id) delete v.r;
-    changed(true);
+    state.sample = false; changed('set');
   }
-  else if (a === 'unfix') { if (await ask('고정한 칸을 모두 풀까요?', '직접 고친 내용이 사라지고 전부 자동 배치로 돌아갑니다.', '모두 풀기', '취소')) { state.fixed = {}; changed(false); } }
-  else if (a === 'unprot') { if (await ask('보호 시간을 모두 풀까요?', '보호해 둔 칸에도 전담·강사 수업이 들어갈 수 있게 됩니다.', '모두 풀기', '취소')) { state.protect = {}; changed(false); } }
-  else if (a === 'reset') { if (await ask('예시 값으로 초기화할까요?', '입력한 학급 수, 시수, 교사, 고정한 칸이 모두 지워집니다.', '초기화', '취소')) { state = sample(); focusT = null; quickMsg = ''; deltaMode = false; classGrade = 3; changed(false); } }
+  else if (a === 'unfix') { if (await ask('고정한 칸을 모두 풀까요?', '직접 고친 내용이 사라지고 그 칸들은 자동 배치로 돌아갑니다.', '모두 풀기', '취소')) { state.fixed = {}; changed('keep'); } }
+  else if (a === 'unprot') { if (await ask('보호 시간을 모두 풀까요?', '보호해 둔 칸에도 전담·강사 수업이 들어갈 수 있게 됩니다.', '모두 풀기', '취소')) { state.protect = {}; changed('keep'); } }
+  else if (a === 'reset') { if (await ask('예시 값으로 초기화할까요?', '입력한 학급 수, 시수, 수업 줄, 고정한 칸이 모두 지워집니다.', '초기화', '취소')) { state = sample(); focusT = null; resetPick(); quickMsg = ''; deltaMode = false; classGrade = 3; changed('keep'); } }
   else if (a === 'export') { const u = URL.createObjectURL(new Blob([JSON.stringify(state, null, 1)], { type: 'application/json' })); const l = document.createElement('a'); l.href = u; l.download = FILE; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); }
   else if (a === 'import') $('#file').click();
   else if (a === 'print') window.print();
   else if (a === 'copy') {
     try { await navigator.clipboard.writeText(matrixRows().map(r => r.join('\t')).join('\n')); b.textContent = '복사됨'; } catch { b.textContent = '복사 실패'; }
-    setTimeout(() => { b.textContent = '표 복사(엑셀용)'; }, 1500);
+    setTimeout(() => { b.textContent = '표 복사'; }, 1500);
   }
   else if (a === 'xlsx') exportXlsx();
   else if (a === 'folder') pickFolder();
   else if (a === 'refolder') reconnect();
 });
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Enter' || e.isComposing) return;
-  if (e.target.dataset?.k) editCell(e.target.dataset.k);
-  else if (e.target.id === 'quick') { e.preventDefault(); quickAdd(); }
+  if (dlg.open) return;
+  const el = e.target, tag = el.tagName, typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA', mod = e.ctrlKey || e.metaKey;
+  if (mod && !e.altKey && !typing && (e.code === 'KeyZ' || e.code === 'KeyY')) {
+    e.preventDefault();
+    return e.code === 'KeyY' || e.shiftKey ? redoIt() : undoIt();
+  }
+  if (e.key === 'Escape') {
+    if (drawer.kind) closeDrawer();
+    else if (mode === 'move' && mv) cancelMove();
+    else if (mode === 'swap' && sel) { sel = null; flash = null; render(); }
+    return;
+  }
+  if (e.key === 'Enter') {
+    if (e.isComposing) return;
+    if (el.id === 'quick') { e.preventDefault(); quickAdd(); }
+    else if (drawer.kind === 'cell' && drw.contains(el) && tag !== 'BUTTON') { e.preventDefault(); saveCell(false); }
+    else if (typing || tag === 'BUTTON' || tag === 'A') return;
+    else if (mode === 'move' && mv && mv.pin && route() === 'all') { e.preventDefault(); commitMove(); }
+    else if (el.dataset?.k) { flash = null; cellClick(el.dataset.k, !!el.closest('.mx')); }
+    return;
+  }
+  if (mode !== 'move' || !focusT || route() !== 'all' || typing || mod || e.altKey) return;
+  const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (step) { e.preventDefault(); nudge(step[0], step[1], false); }
+  else if (e.code === 'KeyR' || (e.code === 'Space' && tag !== 'BUTTON')) { e.preventDefault(); nudge(0, 0, true); }
+});
+// 마우스를 올린 칸: 옮기기는 그 칸에서 시작하는 모습을 미리 보여 주고, 맞바꾸기·빈 곳 찾기는 되는지와 이유를 알려 준다
+document.addEventListener('mouseover', e => {
+  if (mode === 'edit' || lastRoute !== 'all' || !e.target.closest) return;
+  const td = e.target.closest('.mx td[data-k]'), k = td && td.dataset.k;
+  if (!td) {
+    if (e.target.closest('.mx')) return;
+    if (hover || (mode === 'move' && mv && !mv.pin)) { if (mode === 'move' && mv && !mv.pin) { mv = null; paint(); } hover = null; renderStatus(); }
+    return;
+  }
+  if (flash && flash.k === k) return;
+  if (mode === 'move') {
+    const t = teacher(focusT); if (!t || (mv && mv.pin)) return;
+    const cur = curAt(t, k);
+    if (typeof cur === 'string') { if (mv) { mv = null; paint(); } hover = { cls: 'no', txt: cur }; flash = null; return renderStatus(); }
+    if (!(mv && sameCur(mv.cur, cur))) showMove(cur, false);
+    return;
+  }
+  if (mode === 'swap' && !sel) return;
+  const m = mode === 'find' ? fmap[k] : smap[k];
+  if (mode === 'swap' && k === sel) hover = null;
+  else hover = { cls: m ? m.lv : 'no', txt: `${cellName(k)}: ${LVWORD[m ? m.lv : 'no']}${m && m.why ? ' (' + m.why + ')' : m ? '' : ' (고른 학급이 아님)'}` };
+  flash = null; renderStatus();
 });
 $('#file').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   let ok = false; try { ok = loadState(JSON.parse(await f.text())); } catch {}
-  if (ok) changed(false); else ask('불러올 수 없는 파일입니다', '이 도구에서 내보낸 ' + FILE + ' 파일을 골라 주세요.', '확인');
+  if (ok) changed('keep'); else ask('불러올 수 없는 파일입니다', '이 도구에서 내보낸 ' + FILE + ' 파일을 골라 주세요.', '확인');
 });
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => { wantFocus = true; render(); });
+window.addEventListener('resize', fitMatrix);
 
 /* ---------- 시작 ---------- */
 (async function init() {

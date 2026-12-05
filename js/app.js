@@ -539,8 +539,8 @@ function badWhy(k) {
   const others = Object.keys(plan.grid).filter(k2 => k2 !== k && timeOf(k2) === timeOf(k) && plan.bad.has(k2) && sameRes(plan.grid[k2], v)).map(classOf);
   const who = t && kc(t) !== 'fac' ? t.name : r ? r.name : '같은 선생님';
   let txt = `${cellName(k)}: ${who} 수업이 ${others.length ? others.join(', ') + '반' : '다른 반'} 수업과 같은 시간이라 겹칩니다.`;
-  if (v.f) txt += ' 맡은 시간이 수업할 수 있는 칸보다 많아 겹치게 넣었습니다. 위쪽 경고에서 해결 방법을 고를 수 있습니다.';
-  else if (v.m || state.fixed[k]) txt += ' 직접 고친 칸이 다른 수업과 부딪힙니다. 칸을 다시 고치거나 고정을 풀어 주세요.';
+  if (v.f) txt += ' 맡은 시간이 수업할 수 있는 칸보다 많아 겹치게 넣었습니다.';
+  else if (v.m || state.fixed[k]) txt += ' 직접 고친 칸이 다른 수업과 부딪힙니다.';
   return txt;
 }
 // 경고 i의 원인을 표에 보여 준다: 관련 줄은 진하게, 원인 칸은 굵은 테두리로, 나머지는 흐리게
@@ -558,33 +558,6 @@ function showNote(i) {
   hover = { cls: 'bad', txt: plan.warn[i] }; renderStatus();
 }
 function hideNote() { if (!hover) return; hover = null; paint(); renderStatus(); }
-// 줄 t에서 [학년, 반] 목록을 뗀다. 남는 반은 그대로 같은 사람(같은 이름)이 맡는다.
-function detachClasses(t, list) {
-  for (const g of [...new Set(list.map(x => x[0]))]) {
-    const gone = new Set(list.filter(x => x[0] === g).map(x => x[1]));
-    const rest = TT.classesOf(state, t).filter(([a, c]) => a === g && !gone.has(c)).map(([, c]) => c);
-    if (t.grades.length > 1) {   // 여러 학년 줄: 그 학년만 따로 떼어 같은 이름의 줄로 둔다
-      t.grades = t.grades.filter(x => x !== g);
-      if (rest.length) state.teachers.splice(state.teachers.indexOf(t) + 1, 0, { ...t, id: uid('t'), grades: [g], cls: rest.join(','), days: [...t.days] });
-    } else if (rest.length) t.cls = rest.join(',');
-    else state.teachers = state.teachers.filter(x => x !== t);   // 맡은 반이 모두 빠지면 줄을 지운다(빈 담당 반은 '전체'라서)
-  }
-}
-function applyFix(i, j) {
-  const f = plan.notes?.[i]?.fixes?.[j]; if (!f) return;
-  const t = teacher(f.t); if (!t) return;
-  const base = { kind: t.kind, subj: t.subj, room: t.room, days: [...t.days], maxDay: t.maxDay };
-  detachClasses(t, f.cls);
-  for (const g of [...new Set(f.cls.map(x => x[0]))]) {
-    const cs = f.cls.filter(x => x[0] === g).map(x => x[1]).join(',');
-    if (f.type === 'less' && t.h > 1) state.teachers.push(newRow({ ...base, name: t.name, color: t.color, grades: [g], h: t.h - 1, cls: cs }));   // 같은 선생님이 한 시간 덜, 나머지는 담임
-    if (f.type === 'split') state.teachers.push(newRow({ ...base, name: `${subj(t.subj)?.name || t.name} 추가(${g}-${cs})`, grades: [g], h: t.h, cls: cs }));
-  }
-  state.sample = false; hover = null;
-  changed('set');
-  flash = { cls: 'ok', txt: `"${f.label}"를 적용했습니다. 교육과정 시수는 그대로입니다.` + (f.type === 'split' ? ' 새로 생긴 선생님의 이름은 설정 탭에서 바꿔 주세요.' : ' 그 시간은 담임 수업으로 채워집니다.') + ' 되돌리기(Ctrl+Z)로 취소할 수 있습니다.' };
-  renderStatus();
-}
 
 /* ---------- 칸 메뉴 ---------- */
 // 칸을 누르면 그 옆에 할 일을 고르는 메뉴를 띄운다. 먼저 작업을 고르지 않아도 된다.
@@ -779,7 +752,7 @@ function checkList() {
   const sp = [];
   for (let g = 1; g <= G; g++) { const s = plan.spare[g - 1]; if (s) sp.push(`<span class="chip ${s.plan < 0 ? 'bad' : 'info'}">${g}학년 ${s.lo === s.hi ? s.lo : s.lo + '~' + s.hi}칸</span>`); }
   return `<button class="btn small close" data-act="closeDrawer">닫기 (Esc)</button><h2>배치 점검</h2>
-    <h3>경고 ${plan.warn.length}건</h3>${plan.warn.length ? `<p class="note">경고에 마우스를 올리면 표에서 그 원인이 되는 칸이 강조됩니다.</p><ul class="msgs">${plan.warn.map((w, i) => { const fx = plan.notes?.[i]?.fixes || []; return `<li data-wi="${i}" tabindex="0">${esc(w)}${fx.length ? `<span class="fixes">${fx.map((f, j) => `<button class="btn small" data-act="fix" data-i="${i}" data-j="${j}">${esc(f.label)}</button>`).join('')}</span>` : ''}</li>`; }).join('')}</ul>` : '<p>경고가 없습니다.</p>'}
+    <h3>경고 ${plan.warn.length}건</h3>${plan.warn.length ? `<p class="note">경고에 마우스를 올리면 표에서 그 원인이 되는 칸이 강조됩니다.</p><ul class="msgs">${plan.warn.map((w, i) => `<li data-wi="${i}" tabindex="0">${esc(w)}</li>`).join('')}</ul>` : '<p>경고가 없습니다.</p>'}
     ${plan.bad.size ? `<h3>같은 시간 겹침</h3><p>${plan.bad.size}칸이 겹칩니다. 표에서 빨간 테두리로 표시됩니다.</p>` : ''}
     <h3>학년별 남는 칸(학급마다)</h3><div class="bar">${sp.join('') || '<span class="muted">학급이 없습니다.</span>'}</div>
     <h3>직접 정한 것</h3><p>고정한 칸 ${Object.keys(state.fixed).length}칸 · 비워 둘 시간 ${Object.keys(state.protect).length}칸</p>`;
@@ -983,7 +956,7 @@ function wizShow() {
       <div class="wz-sum"><div>학급<b>${d.classes.reduce((a, n) => a + n, 0)}개</b></div><div>전담·강사<b>${d.teachers.length}개</b></div><div>넣을 수업<b>주 ${want}시간</b></div></div>
       ${!d.teachers.length ? '<p class="wz-msg">전담 선생님이 없으면 담임 수업만 채워집니다. 나중에 설정 탭에서 추가해도 됩니다.</p>'
         : lack ? `<p class="wz-msg">자리가 모자라 다른 반 수업과 겹치게 들어가는 수업이 있습니다: ${esc(d.teachers.filter(t => p.rows[t.id] && (p.rows[t.id].placed < p.rows[t.id].want || p.rows[t.id].forced)).map(t => `${t.name}(주 ${p.rows[t.id].want}시간 중 ${p.rows[t.id].want - p.rows[t.id].placed + (p.rows[t.id].forced || 0)}시간)`).join(', '))}.
-            한 선생님이 맡기에 시간이 많으면, 같은 과목 선생님을 한 명 더 넣고 담당 반을 나누세요(설정 탭의 "담당 반"). 이전으로 돌아가 고쳐도 되고, 시작한 뒤 고쳐도 됩니다.</p>` : '<p class="wz-msg ok">모든 수업이 자리에 들어갑니다.</p>'}`;
+            한 사람이 같은 시간에 두 반을 가르칠 수 없어 넘는 시간은 겹치게 넣고, 표에서 빨간 테두리로 보여 줍니다.</p>` : '<p class="wz-msg ok">모든 수업이 자리에 들어갑니다.</p>'}`;
   }
   wz.innerHTML = `<div class="g-in"><ol class="wz-steps">${WSTEPS.map((s, j) => `<li class="${j < i ? 'done' : ''}"${j === i ? ' aria-current="step"' : ''}>${j + 1}. ${s}</li>`).join('')}</ol>
     <div class="wz-body">${body}</div>
@@ -1031,7 +1004,7 @@ function wizAdd(txt) {
   else {
     W.d.teachers.push(r); W.msg = `${r.name}: 넣었습니다.`; W.ok = true;
     const over = personLoad(W.d, r.name);
-    if (over.need > over.cap) { W.ok = false; W.msg = `${r.name}: 넣었지만 한 사람이 주 ${over.need}시간을 맡게 됩니다. 수업할 수 있는 시간은 ${over.per} = ${over.cap}칸이라 불가능합니다. "영어 5 3", "영어 6 3"처럼 학년을 나눠 다른 이름으로 넣어 주세요(목록에서 눌러 고칠 수 있습니다).`; }
+    if (over.need > over.cap) { W.ok = false; W.msg = `${r.name}: 넣었습니다. 다만 한 사람이 주 ${over.need}시간을 맡는데 수업할 수 있는 시간은 ${over.per} = ${over.cap}칸이라, ${over.need - over.cap}시간은 같은 시간에 겹치게 들어갑니다(빨간 테두리로 표시).`; }
   }
   wizShow(); wizFocus();
   return typeof r !== 'string';
@@ -1293,7 +1266,6 @@ document.addEventListener('click', async e => {
   else if (a === 'cmpSide') { cmpSide = b.dataset.v === 'alt' ? 'alt' : 'now'; render(); }
   else if (a === 'altDel') { const x = alts().find(y => y.id === b.dataset.a); if (x && await ask(`"${x.name}"을(를) 지울까요?`, '저장해 둔 이 안이 사라집니다. 지금 시간표는 그대로입니다.', '지우기', '취소')) { state.alts = alts().filter(y => y !== x); if (cmpId === x.id && mode === 'cmp') { mode = 'edit'; cmpSide = 'now'; } changed('keep'); } }
   else if (a === 'adv') { const id = b.dataset.t; advOpen.has(id) ? advOpen.delete(id) : advOpen.add(id); render(); }
-  else if (a === 'fix') applyFix(+b.dataset.i, +b.dataset.j);
   else if (a === 'guide') guideOpen(0);
   else if (a === 'wizard') wizStart(true);
   else if (a === 'toMove' || a === 'toFind') { const t = teacher(focusT); if (t) { mode = a === 'toMove' ? 'move' : 'find'; resetPick(); mvDir = t.dir; findCls = ''; drawer = { kind: '', k: '' }; render(); } }

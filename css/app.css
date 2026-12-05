@@ -350,8 +350,6 @@ dialog .row { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 
 @keyframes hl-pulse { from { box-shadow: 0 0 0 0 rgba(180, 35, 24, .0); } to { box-shadow: 0 0 0 4px rgba(180, 35, 24, .28); } }
 .msgs li[data-wi] { cursor: default; }
 .msgs li[data-wi]:hover, .msgs li[data-wi]:focus-visible { outline: 2px solid var(--bad); outline-offset: 1px; }
-.msgs .fixes { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .45rem; }
-.msgs .fixes .btn { background: var(--surface); }
 @media (prefers-reduced-motion: reduce) { .mx td.hl2 { animation: none; } }
 /* 설정: 자세히 접기, 학급·교시 표 */
 .grid.rows td small { font-weight: 700; }

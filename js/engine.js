@@ -159,11 +159,11 @@ function generate(S0, fresh) {
     })),
   };
   const grid = {}, bad = new Set(), warn = [], notes = [], rows = {};
-  // 경고 글과 함께 화면에서 강조할 줄(tids)·칸(keys), 누르면 바로 고치는 방법(fixes)을 담는다
+  // 경고 글과 함께 화면에서 강조할 줄(tids)·칸(keys)을 담는다
   const W = (m, n) => {
     let i = warn.indexOf(m);
-    if (i < 0) { i = warn.push(m) - 1; notes[i] = { tids: [], keys: [], fixes: [] }; }
-    if (n) for (const f of ['tids', 'keys', 'fixes']) if (n[f]) notes[i][f].push(...n[f]);
+    if (i < 0) { i = warn.push(m) - 1; notes[i] = { tids: [], keys: [] }; }
+    if (n) for (const f of ['tids', 'keys']) if (n[f]) notes[i][f].push(...n[f]);
     return i;
   };
   const subjOf = new Map(S.subjects.map(s => [s.id, s])), rowOf = new Map(S.teachers.map(t => [t.id, t]));
@@ -205,7 +205,6 @@ function generate(S0, fresh) {
   }
   const room4 = r => avail.get(r)?.size ?? ND * P;
   const over = [];   // 칸보다 시간이 많은 사람·특별실: 강제로 넣은 뒤 관련 칸과 해결 방법을 붙인다
-  const r0 = r => r[0] === 'r';   // 특별실이 모자란 경우는 사람을 바꿔도 풀리지 않는다
   const rowsOfRes = r => order.filter(t => subjOf.has(t.subj) && resKeys(S, t).includes(r));
   for (const [r, n] of demand) {
     const cap = room4(r); if (n <= cap) continue;
@@ -461,21 +460,13 @@ function generate(S0, fresh) {
     const who = a => { const w = [...new Set(a.map(u => `${u.g}-${u.c}`))]; return w.slice(0, 6).join(', ') + (w.length > 6 ? ' 등 ' + w.length + '개 반' : ''); };
     if (fm.length && !over.some(o => o.ts.includes(x.t))) W(`${x.t.name}: ${fm.reduce((a, u) => a + u.len, 0)}시간은 빈 시간이 없어 다른 반 수업과 같은 시간에 겹치게 넣었습니다(${who(fm)}). 빨간 테두리 칸입니다.`,
       { tids: [x.t.id], keys: fm.flatMap(u => [...cellsOfU(u), ...u.hit]) });
-    if (um.length) W(`${x.t.name}: ${um.reduce((a, u) => a + u.len, 0)}시간은 그 반에 빈 칸이 없어 넣지 못했습니다(${who(um)}). 그 반의 직접 고친 칸이나 비워 둘 시간을 확인하세요.`, { tids: [x.t.id] });
+    if (um.length) W(`${x.t.name}: ${um.reduce((a, u) => a + u.len, 0)}시간은 그 반에 빈 칸이 없어 넣지 못했습니다(${who(um)}). 그 반의 남은 칸은 직접 고친 칸이나 '절대 넣지 않기' 칸뿐입니다.`, { tids: [x.t.id] });
   }
-  // 시간이 칸보다 많을 때의 해결 방법: 그날 교시 늘리기, 겹친 반을 떼어 다른 선생님 줄로
+  // 시간이 칸보다 많은 경우: 겹치게 넣은 칸을 경고에 붙인다(입력한 조건은 바꾸지 않는다)
   for (const o of over) {
     const fm = forced.filter(u => o.ts.includes(u.t));
     notes[o.i].keys.push(...fm.flatMap(u => [...cellsOfU(u), ...u.hit]));
     if (fm.length) warn[o.i] += ` 겹치게 넣은 칸(${[...new Set(fm.map(u => u.g + '-' + u.c + ' ' + DAYS[u.d] + ' ' + (u.p + 1) + '교시'))].join(', ')})은 빨간 테두리로 보입니다.`;
-    // 교육과정 시수(요일별 교시)는 건드리지 않는다. 누가 가르치는지만 바꾸는 방법을 제안한다.
-    const u = fm[0], t = u ? u.t : [...o.ts].sort((a, b) => classesOf(S, b).length - classesOf(S, a).length)[0];
-    if (!t || r0(o.r)) continue;
-    const need = Math.max(1, o.n - o.cap), mine = [...new Set(fm.filter(x => x.t === t).map(x => x.g + '-' + x.c))];
-    for (const [g, c] of [...classesOf(S, t)].reverse()) { if (mine.length >= need) break; if (!mine.includes(g + '-' + c)) mine.push(g + '-' + c); }
-    const cls = mine.slice(0, need).map(x => x.split('-').map(Number)), sname = subjOf.get(t.subj)?.name || '';
-    if (t.h > 0) notes[o.i].fixes.push({ type: 'less', t: t.id, cls, label: `${cls.map(x => x.join('-')).join(', ')}반 ${sname} 1시간은 담임이 맡기` });
-    if (classesOf(S, t).length > 1) notes[o.i].fixes.push({ type: 'split', t: t.id, cls: cls.slice(0, 1), label: `${t.name}에서 ${cls[0].join('-')}반을 떼어 다른 선생님에게` });
   }
 
   // 4. 담임 수업으로 나머지 채우기. 학급마다 다르게 나오도록 학급 번호로 만든 난수를 쓴다.
@@ -483,7 +474,7 @@ function generate(S0, fresh) {
   for (let g = 1; g <= G; g++) {
     const nc = S.classes[g - 1]; if (!nc) { spare.push(null); continue; }
     const sum = S.subjects.reduce((a, s) => a + eff(S, s.id, g), 0), cap = slots(S, g);
-    if (sum > cap) W(`${g}학년: 편성 시수 합계(${sum})가 주당 칸 수(${cap})보다 ${sum - cap}시간 많습니다. 시수를 줄이거나 교시 수를 늘려야 합니다.`);
+    if (sum > cap) W(`${g}학년: 편성 시수 합계(${sum})가 주당 칸 수(${cap})보다 ${sum - cap}시간 많아, 넘는 시간은 넣을 칸이 없습니다.`);
     const shortBy = new Map(), splitBy = new Map(); let lo = Infinity, hi = -Infinity;
     for (let c = 1; c <= nc; c++) {
       const rnd = rng(g * 1000 + c);
@@ -550,7 +541,7 @@ function generate(S0, fresh) {
     }
     for (const [txt, cs] of shortBy) {
       if (sum > cap && cs.length === nc) continue;   // 학년 전체가 모자란 경우는 위 경고로 충분하다
-      W(`${g}학년 ${cs.length === nc ? '전체' : cs.join('·') + '반'}: 칸이 모자라 ${txt}시간이 들어가지 못했습니다. 직접 비워 둔 칸이나 편성보다 많은 전담 시수가 있는지 확인하세요.`);
+      W(`${g}학년 ${cs.length === nc ? '전체' : cs.join('·') + '반'}: 칸이 모자라 ${txt}시간이 들어가지 못했습니다. 그 반의 칸이 직접 고친 칸·비워 둘 시간·전담 수업으로 이미 찼습니다.`);
     }
     for (const [name, n] of splitBy) W(`${g}학년 ${name}: ${n}개 반은 2시간 연속으로 넣을 자리가 없어 나눠 넣었습니다.`);
     spare.push({ lo, hi, plan: cap - sum });

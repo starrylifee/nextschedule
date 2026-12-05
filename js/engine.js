@@ -50,14 +50,27 @@ function dayTimeline(S) {
     const late = gs.filter(g => lunch(g) <= p);
     if (S?.staggerLunch && early.length && late.length) {
       const iA = slots.length, iB = iA + 1;
-      const a = { idx: iA, id: p + 'a', p, split: 'a', grades: early, label: `${p + 1}교시(${fmtGrades(early)})`, short: `${p + 1}(${fmtGradesShort(early)})`, pairGroup: p };
-      const b = { idx: iB, id: p + 'b', p, split: 'b', grades: late, label: `${p + 1}교시(${fmtGrades(late)})`, short: `${p + 1}(${fmtGradesShort(late)})`, pairGroup: p };
+      const highFirst = Math.min(...early) > Math.max(...late);
+      const a = {
+        idx: iA, id: p + 'a', p, split: 'a', grades: early,
+        label: `${p + 1}교시(${fmtGrades(early)} · 점심 전)`,
+        short: `${p + 1}(${fmtGradesShort(early)})`,
+        mxShort: `${p + 1}${highFirst ? '고' : '전'}`,
+        pairGroup: p,
+      };
+      const b = {
+        idx: iB, id: p + 'b', p, split: 'b', grades: late,
+        label: `${p + 1}교시(${fmtGrades(late)} · 점심 후)`,
+        short: `${p + 1}(${fmtGradesShort(late)})`,
+        mxShort: `${p + 1}${highFirst ? '저' : '후'}`,
+        pairGroup: p,
+      };
       slots.push(a, b);
       pairOf[iA] = iB; pairOf[iB] = iA;
       for (let g = 1; g <= G; g++) byGP[g][p] = lunch(g) > p ? a : b;
     } else {
       const idx = slots.length;
-      const s = { idx, id: String(p), p, split: '', grades: gs, label: `${p + 1}교시`, short: String(p + 1), pairGroup: -1 };
+      const s = { idx, id: String(p), p, split: '', grades: gs, label: `${p + 1}교시`, short: String(p + 1), mxShort: String(p + 1), pairGroup: -1 };
       slots.push(s);
       pairOf[idx] = -1;
       for (let g = 1; g <= G; g++) byGP[g][p] = s;
@@ -999,7 +1012,7 @@ function generateOnce(S0, fresh) {
           if (gridW[1][k]?.s === s.id) { have2++; dc[d] += 0.5; pc[p] += 0.5; }
           if (gridW[2][k]?.s === s.id) { have2++; dc[d] += 0.5; pc[p] += 0.5; }
         }
-        if (have2 > e2) W(`${g}학년 ${s.name}: 전담·강사·고정 칸에 들어간 시수(${fmtH(have2 / 2)})가 편성 시수(${fmtH(e2 / 2)})보다 많습니다.`);
+        if (have2 > e2) W(`${g}학년 ${s.name}: 전담·강사·고정 칸에 들어간 시수(${fmtH(have2 / 2)})가 편성 시수(${fmtH(e2 / 2)})보다 많습니다. '설정 > 주당 시수'에서 ${g}학년 ${s.name} 시수를 확인해 주세요.`);
         else if (e2 > have2) need.push({ s, n2: e2 - have2, dc, pc });
       }
       if (base) for (let d = 0; d < ND; d++) for (const p of [...freeFull[d]]) {

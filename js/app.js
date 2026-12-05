@@ -54,7 +54,7 @@ function cellInfo(g, c, d, p, pl = plan) {
   if (pl.bad.has(k)) cls += ' bad';
   const who = t ? (kc(t) === 'co' ? `${t.name}(협력) + 담임 임장` : kc(t) === 'fac' ? `담임 · ${r ? r.name : t.name} 사용` : `${t.name}(전담)`) : s ? '담임' : '빈 시간';
   const title = `${g}-${c} ${DAYS[d]} ${p + 1}교시 · ${s ? s.name : '비어 있음'} · ${who}${r && !(t && kc(t) === 'fac') ? ' · ' + r.name : ''}${v?.memo ? ' · ' + v.memo : ''}`
-    + (v?.f ? ' · 시간이 모자라 다른 반 수업과 겹치게 넣은 수업' : '')
+    + (v?.f === 2 ? ' · 자리가 없어 하루 최대 시간을 넘겨 넣은 수업' : v?.f ? ' · 시간이 모자라 다른 반 수업과 겹치게 넣은 수업' : '')
     + (pr ? ` · 비워 둘 시간(${pr.lv === 'hard' ? '절대 넣지 않기' : '가능하면 피하기'}${pr.memo ? ', ' + pr.memo : ''})` : '') + (pl.bad.has(k) ? ' · 같은 시간에 겹침' : '');
   return { k, cls, txt: s ? s.short : '', title, style: t ? tcol(t) : '', mark: pr ? `<i class="pm ${pr.lv === 'hard' ? 'hard' : 'soft'}"></i>` : '', v, s, t, r };
 }

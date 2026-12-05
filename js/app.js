@@ -280,7 +280,7 @@ function setRows() {
       <button class="btn" data-act="addT">직접 추가</button></div>
     <div class="pane tbl"><table class="grid rows">
       <thead><tr><th>이름</th><th>구분</th><th>과목</th><th>학년</th><th>학급당<br>주 시수</th><th>담당 반</th><th>특별실</th><th>주 합계</th><th></th><th></th></tr></thead><tbody>${tch}</tbody></table>
-    <p class="note">빠른 추가 칸에 "영어 34 2"처럼 적고 Enter를 누르면 3·4학년 영어를 학급마다 주 2시간 맡는 선생님이 추가됩니다. 이름을 앞에 붙여 "김영어 영어 34 2"로 적어도 됩니다.
+    <p class="note">빠른 추가 칸에 "영어 34 2"처럼 적고 Enter를 누르면 3·4학년 영어를 학급마다 주 2시간 맡는 선생님이 추가됩니다. 이름을 앞에 붙여 "김영어 영어 34 2"로 적어도 됩니다. 한 반만 시수를 지원받으면 "도덕 3-4 1"(3학년 4반만 주 1시간)처럼 적습니다.
       담당 반을 비워 두면 그 학년 전체를 맡고, "1-3"이나 "1,2,5"처럼 적으면 그 반만 맡습니다. 이름이 같으면 한 사람으로 보고 시간이 겹치지 않게 합니다.</p>
     <p class="note">"자세히"에서는 시작 반·요일·교시, 순서(54321), 하루 최대, 수업 요일을 정합니다. 대부분은 자동으로 두면 됩니다. 자동이 아닌 값이 있으면 버튼에 점(•)이 붙습니다.
       "지금 시간표는 그대로 두고 빈 곳에만 넣기"를 켜면 선생님을 추가하거나 시수를 바꿔도 이미 놓인 수업은 움직이지 않습니다.</p></div>`;
@@ -961,11 +961,11 @@ function wizShow() {
     <table class="wz-per"><thead><tr><th></th>${DAYS.map(dn => `<th>${dn}</th>`).join('')}<th>점심<br><small>몇 교시 뒤</small></th><th>주 합계</th></tr></thead><tbody>
     ${d.periods.map((r, g) => `<tr><td>${g + 1}학년</td>${r.map((v, di) => `<td><input type="number" min="0" max="${P}" data-w="per" data-g="${g}" data-d="${di}" value="${v}" aria-label="${g + 1}학년 ${DAYS[di]}요일"></td>`).join('')}
       <td><input type="number" min="1" max="${P}" data-w="lun" data-g="${g}" value="${d.lunch[g]}" aria-label="${g + 1}학년 점심"></td><td class="wz-tot" data-tot="${g}">${r.reduce((a, b) => a + b, 0)}</td></tr>`).join('')}</tbody></table>`;
-  else if (i === 2) body = `<h2>전담 선생님과 강사</h2><p>과목, 학년, 학급당 주 시간을 한 줄로 적고 Enter를 누르세요. 다 적었으면 빈칸에서 Enter를 누르면 다음으로 넘어갑니다.</p>
+  else if (i === 2) body = `<h2>전담 선생님과 강사</h2><p>과목, 학년, 학급당 주 시간을 한 줄로 적고 Enter를 누르세요. 한 반만 지원받는 시간은 "도덕 3-4 1"처럼 반을 적습니다. 다 적었으면 빈칸에서 Enter를 누르면 다음으로 넘어갑니다.</p>
     <div class="wz-add"><input type="text" id="wzQ" placeholder="예: 영어 34 2" aria-label="전담 추가"><button class="btn primary" data-w="add">추가</button></div>
     <p class="wz-msg${W.ok ? ' ok' : ''}" role="status">${esc(W.msg)}</p>
     <ul class="wz-list">${d.teachers.map(t => W.edit === t.id ? wizEditRow(d, t) : `<li class="wz-item" data-w="edit" data-t="${t.id}" tabindex="0" title="눌러서 고치기"><span class="sw ${kc(t)}" style="${tcol(t)}"></span><b>${esc(t.name)}</b>${esc(wzSubj(d, t.subj))} · ${t.grades.join('·')}학년 · 학급당 주 ${t.h}시간${t.cls ? ' · ' + esc(t.cls) + '반' : ''}${kc(t) === 'co' ? ' · 협력강사' : kc(t) === 'fac' ? ' · 담임 수업(특별실)' : ''}<span class="wz-hint">고치기</span><button class="btn x" data-w="del" data-t="${t.id}" aria-label="${esc(t.name)} 빼기">×</button></li>`).join('') || '<li class="muted">아직 없습니다. 위 칸에 적거나 아래 예시를 눌러 보세요.</li>'}</ul>
-    <div class="wz-ex">예시 넣기 ${['영어 34 2', '영어 56 3', '과학 34 3', '과학 56 3', '체육 56 2', '체육 34 1 협력'].map(x => `<button data-w="ex" data-v="${x}">${x}</button>`).join('')}</div>`;
+    <div class="wz-ex">예시 넣기 ${['영어 34 2', '영어 56 3', '과학 34 3', '과학 56 3', '체육 56 2', '체육 34 1 협력', '도덕 3-4 1'].map(x => `<button data-w="ex" data-v="${x}">${x}</button>`).join('')}</div>`;
   else {
     const p = TT.generate(d), rows = Object.values(p.rows);
     const want = rows.reduce((a, r) => a + r.want, 0), lack = rows.reduce((a, r) => a + Math.max(0, r.want - r.placed) + (r.forced || 0), 0);
@@ -1183,19 +1183,29 @@ function parseQuick(txt) {
   if (!sj) { const tok = txt.split(' '), i = tok.findIndex(w => state.subjects.some(s => s.short === w)); if (i >= 0) { sj = state.subjects.find(s => s.short === tok[i]); at = tok.slice(0, i).join(' ').length + (i ? 1 : 0); len = tok[i].length; } }
   if (!sj) return `"${txt}"에서 과목을 찾지 못했습니다. '주당 시수' 표에 있는 과목 이름을 넣어 주세요. 예: 영어 34 2`;
   const name = txt.slice(0, at).trim().slice(0, 20), o = { subj: sj.id };
-  let grades = null, h = null;
+  let grades = null, h = null; const only = [], cnums = [];   // only: "3-4"처럼 적은 반, cnums: "4반"처럼 반 번호만
   for (const w of txt.slice(at + len).trim().split(' ').filter(Boolean)) {
     const rm = state.rooms.find(r => r.name === w);
     if (rm) o.room = rm.id;
     else if (/협력|강사/.test(w)) o.kind = 'co';
     else if (/^(특별실|담임)/.test(w)) o.kind = 'fac';
-    else if (!grades && /^[1-6][1-6,·~-]*(학년)?$/.test(w)) grades = parseGrades(w);
+    else if (/^[1-6]-\d{1,2}(,\d{1,2})*반?$/.test(w)) { const [g, cs] = w.replace('반', '').split('-'); for (const c of cs.split(',')) only.push([+g, +c]); }   // 학교 표기: 3-4 = 3학년 4반
+    else if (/^\d{1,2}([,·]\d{1,2})*반$/.test(w)) cnums.push(...w.replace('반', '').split(/[,·]/).map(Number));
+    else if (!grades && !only.length && !cnums.length && /^[1-6][1-6,·~]*(학년)?$/.test(w)) grades = parseGrades(w);   // 반을 먼저 적었으면 뒤 숫자는 시수
     else if (h === null && /^\d+(시간|시수)?$/.test(w)) h = TT.int(parseInt(w, 10), 0, 6, 1);
     else return `"${w}"를 읽지 못했습니다. 과목 뒤에 학년과 학급당 주 시수를 적어 주세요. 예: 영어 34 2`;
   }
+  if (cnums.length) { if (!grades || grades.length !== 1) return '반 번호를 적을 때는 학년을 하나만 적어 주세요. 예: 도덕 3 4반 1 또는 도덕 3-4 1'; for (const c of cnums) only.push([grades[0], c]); }
+  if (only.length) {
+    const gs = [...new Set(only.map(x => x[0]))];
+    if (gs.length > 1 || (grades && grades.some(g => g !== gs[0]))) return '한 번에 한 학년의 반만 적어 주세요. 예: 도덕 3-4 1, 도덕 3-2,4 1';
+    const bad = only.find(([g, c]) => c < 1 || c > state.classes[g - 1]);
+    if (bad) return `${bad[0]}학년에는 ${bad[1]}반이 없습니다(지금 ${state.classes[bad[0] - 1]}개 반). 학급 수를 먼저 확인해 주세요.`;
+    grades = gs; o.cls = [...new Set(only.map(x => x[1]))].sort((a, b) => a - b).join(',');
+  }
   if (!grades || !grades.length) return '몇 학년을 맡는지 적어 주세요. 예: 영어 34 2';
   o.grades = grades; o.h = h ?? Math.min(6, eff(sj.id, grades[0]) || 1);
-  o.name = name || sj.name + (state.teachers.filter(t => t.subj === sj.id).length + 1);
+  o.name = name || (o.cls ? `${sj.name}(${grades[0]}-${o.cls})` : sj.name + (state.teachers.filter(t => t.subj === sj.id).length + 1));
   return newRow(o);
 }
 function quickAdd() {

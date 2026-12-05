@@ -110,6 +110,10 @@ function normalize(data) {
     kept[k] = tid ? sid + '|' + tid : sid;
   }
   if (Object.keys(kept).length) S.base = kept;
+  // 비교용으로 저장해 둔 안: 이 도구의 상태를 JSON 글로 담는다
+  S.alts = [];
+  for (const a of Array.isArray(data.alts) ? data.alts.slice(0, 8) : []) if (a && typeof a.data === 'string' && a.data.length < 2e6)
+    S.alts.push({ id: idOk(a.id) ? a.id : uid('a'), name: String(a.name ?? '').trim().slice(0, 20) || '안', at: Number(a.at) || 0, data: a.data });
   return S;
 }
 

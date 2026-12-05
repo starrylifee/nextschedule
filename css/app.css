@@ -365,3 +365,26 @@ dialog .row { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 
 .grid.cls th small { font-weight: 500; font-size: .75rem; color: var(--ink-3); }
 .grid.cls .d0 { border-left: 1px solid var(--line-strong); }
 .grid.cls td[data-o] { font-weight: 700; color: var(--accent); }
+/* 안 비교 */
+.mx td.cdiff { outline: 3px solid var(--accent); outline-offset: -3px; position: relative; z-index: 1; }
+.grid.alts { width: 100%; font-size: .92rem; margin-top: .4rem; }
+.grid.alts td small { display: block; font-size: .72rem; color: var(--ink-3); }
+.grid.alts input.nm { width: 6.5rem; }
+.grid.alts td.acts { white-space: nowrap; text-align: right; }
+.grid.alts td.acts .btn { margin-left: .2rem; }
+#altName { flex: 1; min-width: 6rem; padding: .4rem .55rem; }
+/* 안내 줄은 높이를 고정한다. 글 길이에 따라 높이가 바뀌면 아래 표가 밀려 마우스가 다른 칸을 가리키게 된다. */
+.status { height: 3.3rem; min-height: 0; flex-wrap: nowrap; overflow: hidden; }
+.status .txt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.35; font-size: .95rem; }
+.status .acts { flex: none; flex-wrap: nowrap; }
+.mx td.cdiff2 { outline: 1px dashed var(--accent); outline-offset: -2px; }
+ul.alts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .55rem; }
+ul.alts li { border: 1px solid var(--line); border-radius: 8px; padding: .55rem .7rem; background: var(--surface); }
+ul.alts li.on { border: 2px solid var(--accent); background: var(--accent-bg); }
+ul.alts p, .alt-now { margin: .3rem 0 0; font-size: .9rem; color: var(--ink-2); }
+ul.alts p b, .alt-now b { color: var(--ink); }
+.alt-h { display: flex; align-items: center; gap: .5rem; }
+.alt-h input { flex: 1; min-width: 0; font-weight: 700; }
+.alt-h small { color: var(--ink-3); white-space: nowrap; }
+.alt-b { display: flex; gap: .35rem; margin-top: .5rem; }
+.drawer { overflow-x: hidden; }

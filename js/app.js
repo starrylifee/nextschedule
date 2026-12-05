@@ -41,7 +41,7 @@ function generate() { plan = TT.generate(state); state.base = TT.baseOf(plan); s
 function dropBase(id) { if (state.base) for (const k in state.base) if (state.base[k].endsWith('|' + id)) delete state.base[k]; }
 // 전담·강사 수업 가운데 자리가 달라진 시간 수
 function moved(a, b, skip) { let n = 0; for (const [k, v] of Object.entries(b.grid)) if (v.t && !(skip && skip.has(k)) && a.grid[k]?.t !== v.t) n++; return n; }
-const shown = () => mode === 'move' && mv ? mv.plan : plan;
+const shown = () => mode === 'move' && mv ? mv.plan : mode === 'cmp' && cmpSide === 'alt' && cmpC?.pl ? cmpC.pl : plan;
 
 /* ---------- 그리기 ---------- */
 function cellInfo(g, c, d, p, pl = plan) {
@@ -76,11 +76,16 @@ function cellView(g, c, d, p, pl) {
     const m = fmap[k];
     x.cls += ' f-' + (m ? m.lv : 'no');
     if (m) x.title += ` · 넣기: ${LVWORD[m.lv]}(${m.why})`;
-  } else if (focusT && !mine) x.cls += ' dim';
+  } else if (mode === 'cmp' && cmpD) x.cls += cmpT.has(k) ? ' cdiff' : cmpD.has(k) ? ' cdiff2' : ' dim2';
+  else if (focusT && !mine) x.cls += ' dim';
   return x;
 }
 // 표를 새로 만들지 않고 칸만 다시 칠한다(마우스를 올려 미리 볼 때)
 function paint(pl = shown()) {
+  const keep = state, vs = cmpView(); if (vs) state = vs;
+  try { paintIn(pl); } finally { state = keep; }
+}
+function paintIn(pl) {
   for (const td of document.querySelectorAll('#view .mx td[data-k]')) {
     const [g, c, d, p] = td.dataset.k.split('-').map(Number), x = cellView(g, c, d, p, pl);
     const cls = x.cls + (p ? '' : ' d0'), html = esc(x.txt) + x.mark;
@@ -94,8 +99,12 @@ function chips() {
   return state.teachers.map(t => `<button class="tchip ${kc(t)}" style="${tcol(t)}" data-act="focus" data-t="${t.id}" aria-pressed="${focusT === t.id}"
     title="${esc(`${t.name} · ${KIND[kc(t)]} · ${subj(t.subj)?.name || '과목 없음'} · 주 ${tHours(t)}시간`)}"><i></i>${esc(t.name)} <small>${t.grades.join('·')}학년</small></button>`).join('');
 }
-const MODES = { swap: '두 칸 바꾸기', move: '시간 옮기기', find: '빈 곳 찾기' };
+const MODES = { swap: '두 칸 바꾸기', move: '시간 옮기기', find: '빈 곳 찾기', cmp: '안 비교' };
 function viewAll() {
+  const keep = state, vs = cmpView(); if (vs) state = vs;
+  try { return viewAllIn(); } finally { state = keep; }
+}
+function viewAllIn() {
   const pl = shown();
   let head1 = '<th class="cl" rowspan="2">학급</th>', head2 = '';
   DAYS.forEach(d => { head1 += `<th class="dh d0" colspan="${P}">${d}</th>`; for (let p = 0; p < P; p++) head2 += `<th class="${p ? '' : 'd0'}">${p + 1}</th>`; });
@@ -120,6 +129,7 @@ function viewAll() {
       ${MODES[mode] ? `<span class="task">${MODES[mode]}</span><button class="btn small" data-act="done">끝내기 (Esc)</button>` : ''}${fc}
       <span class="sp"></span>
       <button class="chip ${nw ? 'bad' : 'ok'}" data-act="check">${nw ? '경고 ' + nw + '건' : '경고 없음'}</button>${plan.bad.size ? `<span class="chip bad">겹침 ${plan.bad.size}칸</span>` : ''}
+      <button class="btn small" data-act="alts">안 저장·비교${alts().length ? ' (' + alts().length + ')' : ''}</button>
       <button class="btn small" data-act="fresh" title="직접 고정한 칸은 그대로 두고 나머지를 처음부터 다시 배치합니다">처음부터 다시 배치</button>
       <button class="btn small" data-act="copy">표 복사</button>${EMBEDDED ? '' : '<button class="btn small" data-act="xlsx">엑셀 파일</button><button class="btn small" data-act="print">인쇄</button>'}
     </div>
@@ -152,6 +162,11 @@ function statusInfo() {
         + (mv.n ? ` 다른 수업 ${mv.n}시간이 자리를 옮깁니다.` : ' 다른 수업은 그대로입니다.') + (lack > 0 ? ` ${lack}시간은 넣을 자리가 없습니다.` : '') + (mv.pin ? '' : ' 칸을 누르면 이 자리에 잡아 둡니다.'),
       acts: mv.pin ? '<button class="btn small primary" data-act="mvOk">이대로 정하기 (Enter)</button><button class="btn small" data-act="mvFlip">순서 뒤집기 (R)</button><button class="btn small" data-act="mvCancel">취소 (Esc)</button>' : '' };
   }
+  if (mode === 'cmp' && cmpA) {
+    const nm = esc(cmpA.name);
+    return { cls: 'move', txt: `${cmpA.name}와 비교하는 중입니다. 전담·강사 수업이 다른 칸 ${cmpT ? cmpT.size : 0}개(굵은 테두리), 담임 수업만 다른 칸 ${cmpD ? cmpD.size - cmpT.size : 0}개(옅은 테두리). 지금 보는 것: ${cmpSide === 'alt' ? cmpA.name : '지금 시간표'}. Space 키로 번갈아 볼 수 있습니다.`,
+      acts: `<span class="seg"><button data-act="cmpSide" data-v="now" aria-pressed="${cmpSide === 'now'}">지금</button><button data-act="cmpSide" data-v="alt" aria-pressed="${cmpSide === 'alt'}">${nm}</button></span><button class="btn small" data-act="altLoad" data-a="${cmpA.id}">이 안으로 바꾸기</button>` };
+  }
   if (mode === 'find') {
     let ok = 0, mvn = 0; for (const m of Object.values(fmap)) m.lv === 'ok' ? ok++ : m.lv === 'move' && mvn++;
     return { txt: t ? `${t.name} 수업 한 시간을 넣을 자리입니다. 초록 ${ok}칸은 바로 되고, 점선 ${mvn}칸은 다른 수업을 옮기면 됩니다. 칸을 누르면 넣습니다.`
@@ -166,7 +181,7 @@ function renderStatus() {
   const el = $('#status'); if (!el) return;
   const s = hover || flash || statusInfo();
   el.className = 'status noprint' + (s.cls ? ' ' + s.cls : '');
-  el.innerHTML = `<span class="txt">${esc(s.txt)}</span>${s.acts ? `<span class="acts">${s.acts}</span>` : ''}`;
+  el.innerHTML = `<span class="txt" title="${esc(s.txt)}">${esc(s.txt)}</span>${s.acts ? `<span class="acts">${s.acts}</span>` : ''}`;
 }
 function mini(cellFn) {
   let h = `<table class="mini"><thead><tr><th></th>${DAYS.map(d => `<th>${d}</th>`).join('')}</tr></thead><tbody>`;
@@ -332,6 +347,10 @@ function prep() {
   if (mode !== 'move' || !focusT) mv = null;
   smap = mode === 'swap' && sel ? swapInfo(sel) : {};
   fmap = mode === 'find' ? findInfo() : {};
+  cmpA = mode === 'cmp' ? alts().find(a => a.id === cmpId) : null;
+  if (mode === 'cmp' && !cmpA) { mode = 'edit'; cmpSide = 'now'; }
+  cmpC = cmpA ? altPlan(cmpA) : null; cmpD = cmpC?.pl ? new Set(diffKeys(state, plan, cmpC.st, cmpC.pl)) : null;
+  cmpT = cmpD ? new Set([...cmpD].filter(k => plan.grid[k]?.t || cmpC.pl.grid[k]?.t)) : null;
 }
 function render() {
   const r = route(), view = $('#view'); closeMenu(false);
@@ -606,6 +625,7 @@ function endTask() { mode = 'edit'; resetPick(); flash = null; findCls = ''; ren
 function cellClick(k, inMatrix, td) {
   if (!inMatrix) return openCell(k);
   if (mode === 'edit') return td ? openMenu(k, td) : openCell(k);
+  if (mode === 'cmp') { hover = cmpHover(k); return renderStatus(); }
   const v = plan.grid[k] || {};
   hover = null;
   if (mode === 'swap') {
@@ -754,13 +774,74 @@ function checkList() {
     <h3>학년별 남는 칸(학급마다)</h3><div class="bar">${sp.join('') || '<span class="muted">학급이 없습니다.</span>'}</div>
     <h3>직접 정한 것</h3><p>고정한 칸 ${Object.keys(state.fixed).length}칸 · 비워 둘 시간 ${Object.keys(state.protect).length}칸</p>`;
 }
+/* ---------- 안 저장·비교 ---------- */
+let cmpId = '', cmpSide = 'now', cmpA = null, cmpC = null, cmpD = null, cmpT = null, altCache = {};
+const alts = () => state.alts || (state.alts = []);
+const cmpView = () => mode === 'cmp' && cmpSide === 'alt' && cmpC?.st ? cmpC.st : null;
+function altPlan(a) {
+  const c = altCache[a.id]; if (c && c.data === a.data) return c;
+  let st = null; try { st = TT.normalize(JSON.parse(a.data)); } catch {}
+  return altCache[a.id] = { data: a.data, st, pl: st ? TT.generate(st) : null };
+}
+// 칸에 적힌 내용(과목·선생님 이름)으로 비교한다. 줄 번호가 달라도 같은 수업이면 같다고 본다.
+const cellLabel = (st, v) => { if (!v || !v.s) return v?.memo ? '(' + v.memo + ')' : ''; const sj = st.subjects.find(x => x.id === v.s), t = v.t && st.teachers.find(x => x.id === v.t); return (sj ? sj.name : '') + (t ? '(' + t.name.trim() + ')' : ''); };
+function diffKeys(s1, p1, s2, p2) {
+  const out = [];
+  for (const k of new Set([...Object.keys(p1.grid), ...Object.keys(p2.grid)])) if (cellLabel(s1, p1.grid[k]) !== cellLabel(s2, p2.grid[k])) out.push(k);
+  return out;
+}
+function stats(st, pl) {
+  let ok = 0, all = 0, forced = 0; for (const r of Object.values(pl.rows)) { ok += r.seqOk; all += r.seqAll; forced += r.forced || 0; }
+  return { warn: pl.warn.length, bad: pl.bad.size, seq: all ? Math.round(ok / all * 100) + '%' : '-', fixed: Object.keys(st.fixed).length };
+}
+const nextAltName = () => { const used = new Set(alts().map(a => a.name)); for (const ch of 'ABCDEFGH') if (!used.has('안 ' + ch)) return '안 ' + ch; return '안 ' + (alts().length + 1); };
+function altsPanel() {
+  const full = alts().length >= 8;
+  const line = st => `경고 <b class="${st.warn ? 'neg' : ''}">${st.warn}</b> · 겹침 <b class="${st.bad ? 'neg' : ''}">${st.bad}</b> · 순서대로 <b>${st.seq}</b> · 직접 고친 칸 <b>${st.fixed}</b>`;
+  const cards = alts().map(a => {
+    const c = altPlan(a); if (!c.pl) return '';
+    const d = diffKeys(state, plan, c.st, c.pl), t = d.filter(k => plan.grid[k]?.t || c.pl.grid[k]?.t).length, on = mode === 'cmp' && cmpId === a.id;
+    return `<li class="alt${on ? ' on' : ''}"><div class="alt-h"><input type="text" class="nm" data-f="altname" data-a="${a.id}" value="${esc(a.name)}" aria-label="안 이름"><small>${hhmm(a.at)} 저장</small>
+        <button class="btn x" data-act="altDel" data-a="${a.id}" aria-label="${esc(a.name)} 지우기">×</button></div>
+      <p>${line(stats(c.st, c.pl))}</p><p>지금과 다른 칸: 전담·강사 <b>${t}</b> · 담임만 <b>${d.length - t}</b></p>
+      <div class="alt-b"><button class="btn small${on ? ' primary' : ''}" data-act="altCmp" data-a="${a.id}">${on ? '비교 끝내기' : '지금과 비교'}</button><button class="btn small" data-act="altLoad" data-a="${a.id}">이 안으로 바꾸기</button></div></li>`;
+  }).join('');
+  return `<button class="btn small close" data-act="closeDrawer">닫기 (Esc)</button><h2>안 저장·비교</h2>
+    <p class="note">지금 시간표를 안으로 저장해 두면, 다르게 고쳐 본 뒤 비교하거나 저장한 안으로 되돌아갈 수 있습니다(최대 8개).</p>
+    <div class="bar"><input type="text" id="altName" maxlength="20" value="${esc(nextAltName())}" aria-label="새 안 이름" ${full ? 'disabled' : ''}><button class="btn primary" data-act="altSave" ${full ? 'disabled' : ''}>지금 상태 저장</button></div>
+    <h3>지금 시간표</h3><p class="alt-now">${line(stats(state, plan))}</p>
+    <h3>저장한 안</h3>${cards ? `<ul class="alts">${cards}</ul>` : '<p class="muted">아직 없습니다.</p>'}
+    <p class="note">"지금과 비교"를 누르면 표에서 다른 칸이 테두리로 보이고, Space 키로 지금 시간표와 그 안을 번갈아 볼 수 있습니다. "이 안으로 바꾸기"는 Ctrl+Z로 취소할 수 있습니다.</p>`;
+}
+function altSave() {
+  if (alts().length >= 8) return;
+  const d = JSON.parse(JSON.stringify(state)); delete d.alts;
+  const name = ($('#altName')?.value || '').trim().slice(0, 20) || nextAltName();
+  alts().push({ id: uid('a'), name, at: Date.now(), data: JSON.stringify(d) });
+  changed('keep');
+  flash = { cls: 'ok', txt: `지금 시간표를 "${name}"(으)로 저장했습니다. 이제 마음껏 고쳐 본 뒤 비교하세요.` }; renderStatus();
+}
+function altLoad(id) {
+  const a = alts().find(x => x.id === id); if (!a) return;
+  let st = null; try { st = TT.normalize(JSON.parse(a.data)); } catch {}
+  if (!st) return ask('이 안을 불러올 수 없습니다', '저장된 내용이 손상되었습니다.', '확인');
+  st.alts = alts(); state = st; mode = 'edit'; cmpSide = 'now'; focusT = null; resetPick();
+  changed('keep');
+  flash = { cls: 'ok', txt: `"${a.name}"을(를) 지금 시간표로 되살렸습니다. 되돌리기(Ctrl+Z)로 취소할 수 있습니다.` }; renderStatus();
+}
+function cmpHover(k) {
+  const a = cmpA, c = cmpC; if (!a || !c?.pl) return null;
+  const now = cellLabel(state, plan.grid[k]) || '빈 칸', alt = cellLabel(c.st, c.pl.grid[k]) || '빈 칸';
+  return { cls: cmpD?.has(k) ? 'move' : '', txt: `${cellName(k)} · 지금: ${now} · ${a.name}: ${alt}${cmpD?.has(k) ? '' : ' (같음)'}` };
+}
+
 function renderDrawer() {
   const on = !!drawer.kind, key2 = drawer.kind + drawer.k;
   document.body.classList.toggle('drawer-open', on);
   drw.hidden = !on;
   if (!on) { drw.innerHTML = ''; drw._k = ''; return; }
   if (drawer.kind === 'cell' && drw._k === key2) return;   // 적던 내용을 지우지 않는다
-  drw.innerHTML = drawer.kind === 'cell' ? cellForm(drawer.k) : checkList();
+  drw.innerHTML = drawer.kind === 'cell' ? cellForm(drawer.k) : drawer.kind === 'alts' ? altsPanel() : checkList();
   drw._k = drawer.kind === 'cell' ? key2 : '';
 }
 function openCell(k) {
@@ -1131,6 +1212,7 @@ document.addEventListener('change', e => {
   if (el.id === 'eT') { const t = teacher(el.value); if (t && subj(t.subj)) $('#eS').value = t.subj; return; }
   if (!f) return;
   if (f === 'fclass') { findCls = el.value; flash = null; return render(); }
+  if (f === 'altname') { const x = alts().find(y => y.id === el.dataset.a); if (x) { x.name = el.value.trim().slice(0, 20) || x.name; pushUndo(); snap = JSON.stringify(state); persist(); render(); } return; }
   const g = +el.dataset.g, s = subj(el.dataset.s), t = teacher(el.dataset.t), r = room(el.dataset.r);
   const n = (lo, hi, def = 0) => TT.int(el.value, lo, hi, def);
   if ((f[0] === 's' && !s) || (f[0] === 't' && !t) || (f[0] === 'r' && !r)) return;
@@ -1169,7 +1251,13 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act; flash = null; hover = null;
   if (inMenu) menuAct(a);
-  else if (a === 'done') endTask();
+  else if (a === 'done') { if (mode === 'cmp') cmpSide = 'now'; endTask(); }
+  else if (a === 'alts') { drawer = drawer.kind === 'alts' ? { kind: '', k: '' } : { kind: 'alts', k: '' }; render(); if (drawer.kind) $('#altName')?.focus(); }
+  else if (a === 'altSave') altSave();
+  else if (a === 'altLoad') altLoad(b.dataset.a);
+  else if (a === 'altCmp') { if (mode === 'cmp' && cmpId === b.dataset.a) { mode = 'edit'; cmpSide = 'now'; } else { mode = 'cmp'; cmpId = b.dataset.a; cmpSide = 'now'; resetPick(); focusT = null; } if (location.hash !== '#all') location.hash = '#all'; render(); }
+  else if (a === 'cmpSide') { cmpSide = b.dataset.v === 'alt' ? 'alt' : 'now'; render(); }
+  else if (a === 'altDel') { const x = alts().find(y => y.id === b.dataset.a); if (x && await ask(`"${x.name}"을(를) 지울까요?`, '저장해 둔 이 안이 사라집니다. 지금 시간표는 그대로입니다.', '지우기', '취소')) { state.alts = alts().filter(y => y !== x); if (cmpId === x.id && mode === 'cmp') { mode = 'edit'; cmpSide = 'now'; } changed('keep'); } }
   else if (a === 'adv') { const id = b.dataset.t; advOpen.has(id) ? advOpen.delete(id) : advOpen.add(id); render(); }
   else if (a === 'fix') applyFix(+b.dataset.i, +b.dataset.j);
   else if (a === 'guide') guideOpen(0);
@@ -1257,12 +1345,14 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter') {
     if (e.isComposing) return;
     if (el.id === 'quick') { e.preventDefault(); quickAdd(); }
+    else if (el.id === 'altName') { e.preventDefault(); altSave(); }
     else if (drawer.kind === 'cell' && drw.contains(el) && tag !== 'BUTTON') { e.preventDefault(); saveCell(false); }
     else if (typing || tag === 'BUTTON' || tag === 'A') return;
     else if (mode === 'move' && mv && mv.pin && route() === 'all') { e.preventDefault(); commitMove(); }
     else if (el.dataset?.k) { e.preventDefault(); flash = null; cellClick(el.dataset.k, !!el.closest('.mx'), el); }
     return;
   }
+  if (mode === 'cmp' && e.code === 'Space' && !typing && tag !== 'BUTTON' && route() === 'all') { e.preventDefault(); cmpSide = cmpSide === 'alt' ? 'now' : 'alt'; return render(); }
   if (mode !== 'move' || !focusT || route() !== 'all' || typing || mod || e.altKey) return;
   const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
   if (step) { e.preventDefault(); nudge(step[0], step[1], false); }
@@ -1278,6 +1368,7 @@ document.addEventListener('mouseover', e => {
     if (td && plan.bad.has(td.dataset.k)) { hover = { cls: 'bad', txt: badWhy(td.dataset.k) }; return renderStatus(); }
     if (hover && hover.cls === 'bad') { hover = null; renderStatus(); }
   }
+  if (mode === 'cmp' && lastRoute === 'all' && e.target.closest) { const td = e.target.closest('.mx td[data-k]'); const h = td ? cmpHover(td.dataset.k) : null; if (h || hover) { hover = h; renderStatus(); } return; }
   if (mode === 'edit' || lastRoute !== 'all' || !e.target.closest) return;
   const td = e.target.closest('.mx td[data-k]'), k = td && td.dataset.k;
   if (!td) {

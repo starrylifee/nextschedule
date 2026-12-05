@@ -180,12 +180,13 @@ function people() {
   for (const t of state.teachers) if (kc(t) !== 'fac') { const n = t.name.trim(); if (!m.has(n)) m.set(n, []); m.get(n).push(t); }
   return [...m].map(([name, rows]) => ({ name, rows }));
 }
+const outBar = (v, extra = '') => EMBEDDED ? '' : `<span class="sp"></span>${extra}<button class="btn small" data-act="hwpx" data-v="${v}">한글 파일(.hwpx)</button><button class="btn small" data-act="print">인쇄</button>`;
 function viewTeachers() {
   const ppl = people();
   if (!ppl.length) return `<div class="empty">등록된 전담 교사나 강사가 없습니다. <a href="#setup">설정</a>에서 추가하세요.</div>`;
   const by = {};
   for (const [k, v] of Object.entries(plan.grid)) if (v.t) { const [g, c, d, p] = k.split('-'); (by[v.t] ||= {})[d + '-' + p] = { g, c, k }; }
-  return `<div class="pane"><div class="cards">${ppl.map(({ name, rows }) => {
+  return `<div class="bar noprint"><span class="muted">한글 파일은 A4 한 쪽에 한 사람씩 큰 표로 만듭니다.</span>${outBar('teachers')}</div><div class="pane"><div class="cards">${ppl.map(({ name, rows }) => {
     const m = {}; let n = 0, want = 0, ok = 0, all = 0;
     for (const t of rows) { for (const [dp, x] of Object.entries(by[t.id] || {})) { m[dp] = { ...x, t }; n++; } want += tHours(t); const r = plan.rows[t.id]; if (r) { ok += r.seqOk; all += r.seqAll; } }
     const t0 = rows[0], sj = [...new Set(rows.map(t => subj(t.subj)?.name || '?'))].join('·');
@@ -212,7 +213,7 @@ function viewRooms() {
     cards.push(card(t.name, `주 ${n}시간 사용 · 담임`, m));
   }
   if (!cards.length) return `<div class="empty">등록된 특별실이 없습니다. <a href="#setup">설정</a>의 '특별실'에서 과학실, 체육관 같은 곳을 추가하고 '전담·강사'에서 쓸 곳을 고르세요.</div>`;
-  return `<div class="pane"><div class="cards">${cards.join('')}</div>
+  return `<div class="bar noprint"><span class="muted">한글 파일은 A4 한 쪽에 한 곳씩 큰 표로 만듭니다.</span>${outBar('rooms')}</div><div class="pane"><div class="cards">${cards.join('')}</div>
   <p class="note">한 특별실은 한 시간에 한 학급만 씁니다. 여러 선생님이 같은 특별실을 쓰면 서로 겹치지 않게 배치합니다.</p></div>`;
 }
 function viewClasses() {
@@ -224,7 +225,7 @@ function viewClasses() {
     return x.cls === 'off' ? '<td class="off"></td>'
       : `<td class="${x.cls}${drawer.k === x.k ? ' sel' : ''}" style="${x.style}" data-k="${x.k}" tabindex="0" title="${esc(x.title)}">${esc(x.txt)}${x.t ? `<small>${esc(kc(x.t) === 'fac' && x.r ? x.r.name : x.t.name)}</small>` : x.v?.memo ? `<small>${esc(x.v.memo)}</small>` : ''}${x.mark}</td>`;
   })}</section>`;
-  return `<div class="bar noprint"><div class="seg" role="group" aria-label="학년">${tabs}</div></div><div class="pane"><div class="cards">${cards}</div></div>`;
+  return `<div class="bar noprint"><div class="seg" role="group" aria-label="학년">${tabs}</div>${outBar('grade', EMBEDDED ? '' : `<button class="btn small" data-act="hwpx" data-v="classes">한글 파일(전 학년)</button>`).replace('한글 파일(.hwpx)', `한글 파일(${g}학년)`)}</div><div class="pane"><div class="cards">${cards}</div></div>`;
 }
 
 /* ---------- 설정 ---------- */
@@ -1013,6 +1014,70 @@ function exportXlsx() {
   XLSX.writeFile(wb, '시간표.xlsx');
 }
 
+/* ---------- 한글 파일(.hwpx) ---------- */
+function loadScript(src, globalName) {
+  return new Promise((res, rej) => {
+    if (window[globalName]) return res();
+    const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = () => rej(new Error('load ' + src));
+    document.head.appendChild(sc);
+  });
+}
+const rowsFor = gs => Math.max(1, ...gs.map(g => Math.max(...state.periods[g - 1])));
+const offAt = (gs, d, p) => gs.every(g => p >= state.periods[g - 1][d]);
+function hwpxPages(kind) {
+  const pages = [], blank = n => Array.from({ length: n }, () => Array(5).fill(null));
+  if (kind === 'teachers') for (const { name, rows } of people()) {
+    const ids = new Set(rows.map(t => t.id)), gs = [...new Set(rows.flatMap(t => t.grades))].filter(g => state.classes[g - 1]);
+    const n = rowsFor(gs.length ? gs : [1, 2, 3, 4, 5, 6]), cells = blank(n), subs = new Set(rows.map(t => t.subj));
+    for (let p = 0; p < n; p++) for (let d = 0; d < 5; d++) cells[p][d] = { kind: gs.length && offAt(gs, d, p) ? 'off' : 'paper' };
+    let total = 0;
+    for (const [k, v] of Object.entries(plan.grid)) if (ids.has(v.t)) {
+      const [g, c, d, p] = k.split('-').map(Number); if (p >= n) continue; total++;
+      cells[p][d] = { kind: 'lesson', a: `${g}-${c}`, b: [subs.size > 1 ? subj(v.s)?.name : '', room(v.r)?.name || ''].filter(Boolean).join(' · ') };
+    }
+    const t0 = rows[0];
+    pages.push({ title: `${name} 시간표`, sub: `${kc(t0) === 'co' ? '협력강사' : '전담'} · ${[...subs].map(id => subj(id)?.name || '').join('·')} · ${gs.join('·')}학년 · 주 ${total}시간`, rows: n, cells });
+  }
+  if (kind === 'classes' || kind === 'grade') for (let g = 1; g <= G; g++) {
+    if (kind === 'grade' && g !== classGrade) continue;
+    for (let c = 1; c <= state.classes[g - 1]; c++) {
+      const n = rowsFor([g]), cells = blank(n);
+      for (let p = 0; p < n; p++) for (let d = 0; d < 5; d++) {
+        if (p >= state.periods[g - 1][d]) { cells[p][d] = { kind: 'off' }; continue; }
+        const v = plan.grid[key(g, c, d, p)] || {}, sj = subj(v.s), t = teacher(v.t), r = room(v.r);
+        cells[p][d] = { kind: t ? 'lesson' : sj ? 'paper' : 'free', a: sj ? sj.name : v.memo || '', b: t ? (kc(t) === 'fac' ? (r ? r.name : '') : t.name + (r ? ' · ' + r.name : '')) : sj && v.memo ? v.memo : '' };
+      }
+      pages.push({ title: `${g}학년 ${c}반 시간표`, sub: `점심은 ${state.lunch[g - 1]}교시 뒤 · 색이 있는 칸은 전담·강사 수업`, rows: n, cells });
+    }
+  }
+  if (kind === 'rooms') for (const r of state.rooms) {
+    const gs = [], cells = blank(P); let total = 0;
+    for (let p = 0; p < P; p++) for (let d = 0; d < 5; d++) cells[p][d] = { kind: 'paper' };
+    for (const [k, v] of Object.entries(plan.grid)) if (v.r === r.id) {
+      const [g, c, d, p] = k.split('-').map(Number), t = teacher(v.t); total++; gs.push(g);
+      cells[p][d] = { kind: 'lesson', a: `${g}-${c}`, b: (subj(v.s)?.name || '') + (t && kc(t) !== 'fac' ? ' · ' + t.name : ' · 담임') };
+    }
+    const n = rowsFor(gs.length ? [...new Set(gs)] : [6]);
+    pages.push({ title: `${r.name} 사용 시간표`, sub: `주 ${total}시간 사용`, rows: n, cells: cells.slice(0, n) });
+  }
+  return pages;
+}
+async function exportHwpx(kind, btn) {
+  const pages = hwpxPages(kind);
+  if (!pages.length) return ask('만들 시간표가 없습니다', kind === 'rooms' ? '설정의 특별실에서 쓸 곳을 추가해 주세요.' : '설정에서 학급과 전담·강사를 먼저 입력해 주세요.', '확인');
+  const label = btn.textContent; btn.disabled = true; btn.textContent = '만드는 중…';
+  try {
+    await Promise.all([loadScript('js/vendor/jszip.min.js', 'JSZip'), loadScript('js/hwpx-template.js', 'HwpxTemplate'), loadScript('js/export-hwpx.js', 'ExportHwpx')]);
+    const day = new Date(), ymd = day.toLocaleDateString('sv-SE').replace(/-/g, '');
+    const blob = await window.ExportHwpx.build({ pages, foot: `${day.toLocaleDateString('ko-KR')} 기준 · 전담 시간표 설계` });
+    const name = { teachers: '교사별', classes: '학급별', grade: classGrade + '학년', rooms: '특별실별' }[kind];
+    const u = URL.createObjectURL(blob), l = document.createElement('a'); l.href = u; l.download = `전담시간표_${name}_${ymd}.hwpx`; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000);
+  } catch (err) {
+    console.error('HWPX export', err);
+    ask('한글 파일을 만들지 못했습니다', '인터넷 연결을 확인하고 다시 시도해 주세요. 그동안은 인쇄나 엑셀 파일을 쓸 수 있습니다.', '확인');
+  } finally { btn.disabled = false; btn.textContent = label; }
+}
+
 /* ---------- 입력 처리 ---------- */
 function parseGrades(txt) {
   const out = new Set(), s = String(txt).replace(/학년/g, '');
@@ -1163,6 +1228,7 @@ document.addEventListener('click', async e => {
     setTimeout(() => { b.textContent = '표 복사'; }, 1500);
   }
   else if (a === 'xlsx') exportXlsx();
+  else if (a === 'hwpx') exportHwpx(b.dataset.v, b);
   else if (a === 'folder') pickFolder();
   else if (a === 'refolder') reconnect();
 });

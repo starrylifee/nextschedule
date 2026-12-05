@@ -214,7 +214,8 @@ function statusInfo() {
     : { txt: '바꿀 첫 칸을 누르세요. 그다음 같은 반에서 바꿀 칸을 누르면 됩니다.' };
   if (mode === 'move') {
     if (!t) return { txt: '옮길 선생님을 고르세요. 위의 이름이나 표에서 그 선생님 수업을 누르면 됩니다.' };
-    if (!mv) return { txt: `${t.name} 수업을 옮깁니다. 시작할 칸에 마우스를 올리면 미리 보이고, 누르면 그 자리에 잡아 둡니다. 방향키로 한 칸씩 밀 수 있습니다(←→ 시작 반, ↑↓ 시작 시간, R 순서 뒤집기).`,
+    if (t.pair) return { cls: 'move', txt: `${t.name}은(는) 함께 들어가기 줄이라 단독으로 옮길 수 없습니다. 짝이 되는 전담 선생님의 시간을 옮겨 주세요.` };
+    if (!mv) return { txt: `${t.name} 수업을 옮깁니다. 시작할 칸에 마우스를 올리면 미리 보이고, 누르면 그 자리에 잡아 둡니다. 방향키로 한 칸씩 밀 수 있습니다(←→ 시작 시간, ↑↓ 시작 반, R 순서 뒤집기).`,
       acts: t.start || t.sd || t.sp ? '<button class="btn small" data-act="mvAuto">자동 배치로 돌리기</button>' : '' };
     const cl = TT.classesOf(state, t), [g, c] = cl[mv.cur.idx] || [], info = mv.plan.rows[t.id], lack = info ? info.want - info.placed : 0;
     return { cls: lack > 0 ? 'move' : '',
@@ -238,7 +239,7 @@ function statusInfo() {
       : `전담·강사 수업이 없어 담임 수업이나 외부 강의를 넣을 수 있는 자리입니다(초록 ${ok}칸). 위의 이름을 누르면 그 선생님 수업을 넣을 자리를 찾습니다.` };
   }
   if (t) return { txt: `${t.name} 수업만 진하게 보입니다.`,
-    acts: `<button class="btn small" data-act="toMove">${esc(t.name)} 시간 옮기기</button><button class="btn small" data-act="toFind">수업 넣을 빈 곳 찾기</button>` };
+    acts: `${t.pair ? '' : `<button class="btn small" data-act="toMove">${esc(t.name)} 시간 옮기기</button>`}<button class="btn small" data-act="toFind">수업 넣을 빈 곳 찾기</button>` };
   return { txt: (state.sample ? '예시 데이터로 채워 둔 화면입니다. 설정에서 우리 학교 값으로 바꾸면 바로 다시 배치됩니다. ' : '')
     + '칸을 누르면 할 일을 고르는 메뉴가 뜹니다. 위의 이름을 누르면 그 선생님 수업만 진하게 보입니다.' };
 }
@@ -638,46 +639,100 @@ function doInsert(k) {
 }
 
 /* ---------- 옮기기 ---------- */
+function slotBlocked(t, g, d, p) {
+  if (!t.days[d] || p < 0 || p >= state.periods[g - 1][d]) return true;
+  const sl = tlOf().slotOf(g, p);
+  if (t.off?.length && TT.isOff(new Set(t.off), d, sl)) return true;
+  const rm = t.room && room(t.room);
+  if (rm?.off?.length && TT.isOff(new Set(rm.off), d, sl)) return true;
+  return false;
+}
 // 줄 t를 cur(시작 반·요일·교시·순서)에서 시작하도록 놓아 본다.
 // 먼저 이 줄만 놓아 자리를 정하고, 나머지 줄은 지난 자리에 두되 이 줄과 부딪히는 수업만 새 자리를 찾게 한다.
 function movePlan(t, cur) {
   const row = { ...t, start: cur.idx + 1, sd: cur.d + 1, sp: cur.p + 1, dir: cur.dir };
   const solo = TT.generate({ ...state, base: null, teachers: state.teachers.map(x => x.id === t.id ? row : { ...x, h: 0 }) }, true);
-  const mine = new Set(), busy = new Set();
-  for (const [k, v] of Object.entries(solo.grid)) if (v.t === t.id && !v.m) { mine.add(k); busy.add(timeOf(k)); }
-  const res = TT.resKeys(state, row), base = {};
-  for (const [k, v] of Object.entries(state.base || {})) {
-    const i = v.indexOf('|'), tid = i < 0 ? '' : v.slice(i + 1);
-    if (tid === t.id || mine.has(k)) continue;
-    if (tid && busy.has(timeOf(k))) { const o = teacher(tid); if (o && TT.resKeys(state, o).some(r => res.includes(r))) continue; }
-    base[k] = v;
+  const tl = tlOf(solo), mine = new Set(), busy = new Set();
+  const sKey = k => { const [g, , d, p] = k.split('-').map(Number); return d + '-' + tl.slotOf(g, p).idx; };
+  for (const [k, v] of Object.entries(solo.grid)) {
+    if (cellParts(v).some(x => x.t === t.id && !x.m)) {
+      mine.add(k);
+      const [g, , d, p] = k.split('-').map(Number), sIdx = tl.slotOf(g, p).idx;
+      busy.add(d + '-' + sIdx);
+      if (tl.pairOf[sIdx] >= 0) busy.add(d + '-' + tl.pairOf[sIdx] + ':L');
+    }
   }
-  for (const k of mine) base[k] = row.subj + '|' + t.id;
+  const res = TT.resKeys(state, row), base = {};
+  const keepTok = (tok, k) => {
+    if (!tok) return '';
+    const i = tok.indexOf('|'), tid = i < 0 ? '' : tok.slice(i + 1);
+    if (tid === t.id) return '';
+    if (tid) {
+      const sk = sKey(k), o = teacher(tid);
+      if (o) {
+        const ores = TT.resKeys(state, o);
+        if (busy.has(sk) && ores.some(r => res.includes(r))) return '';
+        if (busy.has(sk + ':L') && ores.some(r => r[0] === 'p' && res.includes(r))) return '';
+      }
+    }
+    return tok;
+  };
+  for (const [k, v] of Object.entries(state.base || {})) {
+    if (v.includes(';')) {
+      const [o, e] = v.split(';');
+      const o2 = mine.has(k) && (!t.week || t.week === 'odd') ? '' : keepTok(o, k);
+      const e2 = mine.has(k) && (!t.week || t.week === 'even') ? '' : keepTok(e, k);
+      if (o2 || e2) base[k] = o2 + ';' + e2;
+    } else {
+      if (mine.has(k) && !t.week) continue;
+      const m = keepTok(v, k);
+      if (m) {
+        if (mine.has(k) && t.week === 'odd') base[k] = ';' + m;
+        else if (mine.has(k) && t.week === 'even') base[k] = m + ';';
+        else base[k] = m;
+      }
+    }
+  }
+  const myTok = row.subj + '|' + t.id;
+  for (const k of mine) {
+    if (t.week === 'odd') { const prev = base[k]?.split(';')[1] || ''; base[k] = myTok + ';' + prev; }
+    else if (t.week === 'even') { const prev = base[k]?.split(';')[0] || ''; base[k] = prev + ';' + myTok; }
+    else base[k] = myTok;
+  }
   const pl = TT.generate({ ...state, base, teachers: state.teachers.map(x => x.id === t.id ? row : x) });
   const chg = new Set();
-  for (const [k, v] of Object.entries(pl.grid)) if (v.t && v.t !== t.id && plan.grid[k]?.t !== v.t) chg.add(k);
+  const sigOther = v => cellParts(v).filter(x => x.t && x.t !== t.id).map(x => `${x.w}:${x.t}`).join(';');
+  for (const [k, v] of Object.entries(pl.grid)) if (sigOther(v) && sigOther(plan.grid[k]) !== sigOther(v)) chg.add(k);
   return { plan: pl, n: chg.size, chg };
 }
 // 이 줄이 수업할 수 있는 (요일, 교시) 차례
-function moveSlots(t) {
+function moveSlots(t, g) {
   const cl = TT.classesOf(state, t), out = [];
-  for (let d = 0; d < 5; d++) if (t.days[d]) { const m = Math.max(0, ...cl.map(([g]) => state.periods[g - 1][d])); for (let p = 0; p < m; p++) out.push([d, p]); }
+  for (let d = 0; d < 5; d++) if (t.days[d]) {
+    const m = g ? state.periods[g - 1][d] : Math.max(0, ...cl.map(([gr]) => state.periods[gr - 1][d]));
+    for (let p = 0; p < m; p++) if (!g || !slotBlocked(t, g, d, p)) out.push([d, p]);
+  }
   return out;
 }
 // 지금 배치에서 이 줄이 시작하는 자리
 function rowStart(t) {
   const cl = TT.classesOf(state, t), off = t.sd ? t.sd - 1 : plan.rows[t.id]?.off || 0;
   let best = null;
-  for (const [k, v] of Object.entries(plan.grid)) if (v.t === t.id) {
+  for (const [k, v] of Object.entries(plan.grid)) if (cellParts(v).some(x => x.t === t.id)) {
     const [g, c, d, p] = k.split('-').map(Number), w = (d - off + 5) % 5 * 10 + p;
     if (!best || w < best.w) best = { w, d, p, idx: Math.max(0, cl.findIndex(([a, b]) => a === g && b === c)) };
   }
-  return best ? { idx: best.idx, d: best.d, p: best.p, dir: mvDir } : { idx: 0, d: t.days.indexOf(true), p: 0, dir: mvDir };
+  return best ? { idx: best.idx, d: best.d, p: best.p, dir: mvDir } : { idx: 0, d: Math.max(0, t.days.indexOf(true)), p: 0, dir: mvDir };
 }
 function curAt(t, k) {
+  if (t.pair) return `${t.name}: 함께 들어가기 줄은 짝이 되는 전담 선생님의 시간을 옮겨 주세요.`;
   const [g, c, d, p] = k.split('-').map(Number), idx = TT.classesOf(state, t).findIndex(([a, b]) => a === g && b === c);
   if (idx < 0) return `${t.name}: 맡지 않는 학급입니다(${g}-${c}).`;
   if (!t.days[d]) return `${t.name}: ${DAYS[d]}요일은 수업 요일이 아닙니다.`;
+  const sl = tlOf().slotOf(g, p);
+  if (t.off?.length && TT.isOff(new Set(t.off), d, sl)) return `${t.name}: 수업 불가 시간입니다.`;
+  const rm = t.room && room(t.room);
+  if (rm?.off?.length && TT.isOff(new Set(rm.off), d, sl)) return `${rm.name}: 사용 불가 시간입니다.`;
   return { idx, d, p, dir: mvDir };
 }
 const sameCur = (a, b) => a.idx === b.idx && a.d === b.d && a.p === b.p && a.dir === b.dir;
@@ -688,11 +743,36 @@ function showMove(cur, pin) {
   hover = null; flash = null; paint(); renderStatus();
 }
 function nudge(di, ds, flip) {
-  const t = teacher(focusT); if (!t) return;
-  const n = TT.classesOf(state, t).length; if (!n) return;
+  const t = teacher(focusT); if (!t || t.pair) return;
+  const cl = TT.classesOf(state, t), n = cl.length; if (!n) return;
   const cur = mv ? { ...mv.cur } : rowStart(t);
-  if (di) cur.idx = ((cur.idx + di) % n + n) % n;
-  if (ds) { const sl = moveSlots(t); if (!sl.length) return; let i = sl.findIndex(([d, p]) => d === cur.d && p === cur.p); i = i < 0 ? 0 : ((i + ds) % sl.length + sl.length) % sl.length; [cur.d, cur.p] = sl[i]; }
+  if (di) {
+    cur.idx = ((cur.idx + di) % n + n) % n;
+    const g = cl[cur.idx][0];
+    if (slotBlocked(t, g, cur.d, cur.p)) {
+      const sl = moveSlots(t, g);
+      if (sl.length) {
+        const sameDay = sl.filter(([d]) => d === cur.d);
+        if (sameDay.length) {
+          sameDay.sort((a, b) => Math.abs(a[1] - cur.p) - Math.abs(b[1] - cur.p));
+          [cur.d, cur.p] = sameDay[0];
+        } else {
+          const w = cur.d * 10 + cur.p;
+          [cur.d, cur.p] = sl.find(([d, p]) => d * 10 + p >= w) || sl[0];
+        }
+      }
+    }
+  }
+  if (ds) {
+    const g = cl[cur.idx][0], sl = moveSlots(t, g); if (!sl.length) return;
+    let i = sl.findIndex(([d, p]) => d === cur.d && p === cur.p);
+    if (i < 0) {
+      const w = cur.d * 10 + cur.p;
+      if (ds > 0) { i = sl.findIndex(([d, p]) => d * 10 + p > w); if (i < 0) i = 0; }
+      else { for (let j = sl.length - 1; j >= 0; j--) if (sl[j][0] * 10 + sl[j][1] < w) { i = j; break; } if (i < 0) i = sl.length - 1; }
+    } else i = ((i + ds) % sl.length + sl.length) % sl.length;
+    [cur.d, cur.p] = sl[i];
+  }
   if (flip) cur.dir = mvDir = -cur.dir;
   showMove(cur, true);
 }
@@ -762,7 +842,7 @@ function openMenu(k, td) {
   cm.innerHTML = `<p class="cm-h">${esc(cellName(k))}<small>${esc(cellInfo(...k.split('-').map(Number)).title.split(' · ').slice(1, 3).join(' · '))}</small></p>`
     + it('mEdit', '고치기', '과목·선생님·메모 바꾸기')
     + it('mSwap', '다른 칸과 바꾸기', '같은 반의 다른 시간과 자리 바꾸기')
-    + (t ? it('mMove', `${t.name} 시간 옮기기`, '시작 자리를 바꿔 계단을 통째로 옮기기') + it('mFind', `${t.name} 수업 넣을 빈 곳 찾기`) : '')
+    + (t ? (t.pair ? '' : it('mMove', `${t.name} 시간 옮기기`, '시작 자리를 바꿔 계단을 통째로 옮기기')) + it('mFind', `${t.name} 수업 넣을 빈 곳 찾기`) : '')
     + (!t && !fx ? it('mStamp', '외부 수업 넣기', '상담처럼 갑자기 들어온 수업. 이어서 여러 칸에') : '')
     + (pr ? it('mUnprot', '비워 둘 시간 풀기') : it('mProt', '비워 둘 시간으로 정하기', '통합학급 등: 전담 수업을 넣지 않음'))
     + (fx ? it('mUnfix', '고정 풀기', '자동 배치로 돌리기') : '');
@@ -875,7 +955,7 @@ function cellClick(k, inMatrix, td) {
   if (!t) return openCell(k);
   doInsert(k);
 }
-const statusAfterPick = () => `${teacher(focusT).name} 수업을 옮깁니다. 시작할 칸에 마우스를 올리면 미리 보이고, 누르면 그 자리에 잡아 둡니다. 방향키로 한 칸씩 밀 수 있습니다.`;
+const statusAfterPick = () => `${teacher(focusT).name} 수업을 옮깁니다. 시작할 칸에 마우스를 올리면 미리 보이고, 누르면 그 자리에 잡아 둡니다. 방향키로 한 칸씩 밀 수 있습니다(←→ 시작 시간, ↑↓ 시작 반, R 순서 뒤집기).`;
 
 /* ---------- 저장: localStorage + 지정 폴더 ---------- */
 let dirHandle = null, pendingHandle = null, folderMsg = '', saveTimer = 0, lsOk = true;
@@ -1145,7 +1225,7 @@ const GUIDE = [
   { t: '④ 계단을 통째로 옮기기',
     p: '메뉴에서 "시간 옮기기"를 고르고 칸에 마우스를 올리면 그 자리에서 시작하는 모습이 미리 보입니다. 방향키로 한 칸씩 밀고 Enter로 정합니다.',
     art: () => gGrid(6, (r, c) => c === r ? '<i class="pv mv"></i>' : (c + r) % 7 === 3 ? '<i class="on2"></i>' : '')
-      + `<div class="g-col"><div class="g-keys"><span class="g-key k-right">→</span>시작 반 바꾸기</div><div class="g-keys"><span class="g-key">↑</span><span class="g-key">↓</span>시작 시간 바꾸기</div><div class="g-keys"><span class="g-key">R</span>순서 뒤집기 (54321)</div><div class="g-keys"><span class="g-key">Enter</span>이대로 정하기</div></div>` },
+      + `<div class="g-col"><div class="g-keys"><span class="g-key">←</span><span class="g-key k-right">→</span>시작 시간 바꾸기</div><div class="g-keys"><span class="g-key">↑</span><span class="g-key">↓</span>시작 반 바꾸기</div><div class="g-keys"><span class="g-key">R</span>순서 뒤집기 (54321)</div><div class="g-keys"><span class="g-key">Enter</span>이대로 정하기</div></div>` },
   { t: '⑤ 비워 둘 시간과 되돌리기',
     p: '통합학급처럼 전담 수업을 넣지 않을 칸은 "비워 둘 시간"으로 정하면 수업이 비켜 갑니다. 잘못 바꿨으면 Ctrl+Z로 되돌립니다. 바꾼 내용은 자동으로 저장됩니다.',
     art: () => gGrid(6, (r, c) => r === 2 && c === 2 ? '<i><s class="hz"></s><u class="dodge"></u><span class="g-note hz" style="left:-1.2rem;top:-1.5rem">통합학급</span></i>' : c === r || c === r + 4 ? '<i class="on"></i>' : '')
@@ -1775,7 +1855,7 @@ document.addEventListener('keydown', e => {
   }
   if (mode === 'cmp' && e.code === 'Space' && !typing && tag !== 'BUTTON' && route() === 'all') { e.preventDefault(); cmpSide = cmpSide === 'alt' ? 'now' : 'alt'; return render(); }
   if (mode !== 'move' || !focusT || route() !== 'all' || typing || mod || e.altKey) return;
-  const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  const step = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
   if (step) { e.preventDefault(); nudge(step[0], step[1], false); }
   else if (e.code === 'KeyR' || (e.code === 'Space' && tag !== 'BUTTON')) { e.preventDefault(); nudge(0, 0, true); }
 });

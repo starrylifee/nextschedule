@@ -1902,6 +1902,13 @@ document.addEventListener('focusin', e => { const wi = e.target.closest && e.tar
 window.addEventListener('resize', () => { closeMenu(false); fitMatrix(); });
 document.addEventListener('scroll', e => { if (!cm.contains(e.target)) closeMenu(false); }, true);
 
+/* ---------- 휴대폰 안내 (CSS가 좁은 화면에서만 보여 줌) ---------- */
+(() => {
+  const n = document.getElementById('mnote'), MK = 'nt-mnote-closed';
+  try { if (localStorage.getItem(MK)) n.hidden = true; } catch {}
+  document.getElementById('mnoteX').addEventListener('click', () => { n.hidden = true; try { localStorage.setItem(MK, '1'); } catch {} });
+})();
+
 /* ---------- 시작 ---------- */
 (async function init() {
   try { const raw = localStorage.getItem(LS); if (raw) loadState(JSON.parse(raw)); } catch {}

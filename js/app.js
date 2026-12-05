@@ -11,6 +11,7 @@ const sample = TT.sample;
 let state = sample(), plan = { grid: {}, warn: [], bad: new Set(), rows: {}, spare: [], unplaced: [] };
 // 전체 보기에서 하는 작업: edit 고치기, swap 맞바꾸기, move 옮기기, find 빈 곳 찾기
 let mode = 'edit', focusT = null, sel = null, mv = null, mvDir = 1, findCls = '';
+let stName = '', stOne = true, stK = '', stmap = {};   // 외부 수업 넣기: 이름, 한 사람인지, 이름을 정하면 넣을 칸, 칸별 판정
 let flash = null, hover = null;            // 상태 줄에 잠깐 보여 줄 글
 let smap = {}, fmap = {};                  // 맞바꾸기·빈 곳 찾기 판정
 let drawer = { kind: '', k: '' };          // 오른쪽 서랍: cell 칸 고치기, check 배치 점검
@@ -48,17 +49,17 @@ function cellInfo(g, c, d, p, pl = plan) {
   const k = key(g, c, d, p);
   if (p >= state.periods[g - 1][d]) return { k, cls: 'off', txt: '', title: '', style: '', mark: '' };
   const v = pl.grid[k], s = v && subj(v.s), t = v && teacher(v.t), r = v && room(v.r), pr = state.protect[k];
-  let cls = !v || !v.s ? 'free' : t ? kc(t) : 'hr';
-  if (v?.m) cls += ' fx';
-  if (v?.memo) cls += ' memo';
+  let cls = v && !v.s && v.memo ? 'ext' : !v || !v.s ? 'free' : t ? kc(t) : 'hr';
+  if (v?.m && cls !== 'ext') cls += ' fx';
+  if (v?.memo && cls !== 'ext') cls += ' memo';
   if (pl.bad.has(k)) cls += ' bad';
   const who = t ? (kc(t) === 'co' ? `${t.name}(협력) + 담임 임장` : kc(t) === 'fac' ? `담임 · ${r ? r.name : t.name} 사용` : `${t.name}(전담)`) : s ? '담임' : '빈 시간';
   const title = `${g}-${c} ${DAYS[d]} ${p + 1}교시 · ${s ? s.name : '비어 있음'} · ${who}${r && !(t && kc(t) === 'fac') ? ' · ' + r.name : ''}${v?.memo ? ' · ' + v.memo : ''}`
     + (v?.f === 2 ? ' · 자리가 없어 하루 최대 시간을 넘겨 넣은 수업' : v?.f ? ' · 시간이 모자라 다른 반 수업과 겹치게 넣은 수업' : '')
     + (pr ? ` · 비워 둘 시간(${pr.lv === 'hard' ? '절대 넣지 않기' : '가능하면 피하기'}${pr.memo ? ', ' + pr.memo : ''})` : '') + (pl.bad.has(k) ? ' · 같은 시간에 겹침' : '');
-  return { k, cls, txt: s ? s.short : '', title, style: t ? tcol(t) : '', mark: pr ? `<i class="pm ${pr.lv === 'hard' ? 'hard' : 'soft'}"></i>` : '', v, s, t, r };
+  return { k, cls, txt: s ? s.short : v?.memo ? [...v.memo].slice(0, 2).join('') : '', title, style: t ? tcol(t) : '', mark: pr ? `<i class="pm ${pr.lv === 'hard' ? 'hard' : 'soft'}"></i>` : '', v, s, t, r };
 }
-const LVWORD = { ok: '바로 됩니다', move: '다른 수업을 옮기면 됩니다', no: '안 됩니다' };
+const LVWORD = { ok: '바로 됩니다', move: '다른 수업을 옮기면 됩니다', no: '안 됩니다', on: '넣은 칸' };
 // 전체 표의 한 칸. 지금 하는 작업에 따른 표시(고른 칸, 흐리게, 가능·불가)를 더한다.
 function cellView(g, c, d, p, pl) {
   const x = cellInfo(g, c, d, p, pl);
@@ -76,6 +77,10 @@ function cellView(g, c, d, p, pl) {
     const m = fmap[k];
     x.cls += ' f-' + (m ? m.lv : 'no');
     if (m) x.title += ` · 넣기: ${LVWORD[m.lv]}(${m.why})`;
+  } else if (mode === 'stamp' && stName) {
+    const m = stmap[k];
+    x.cls += !m || m.lv === 'no' ? ' f-no' : m.lv === 'on' ? ' f-on' : '';
+    if (m) x.title += ` · ${stName}: ${m.why}`;
   } else if (mode === 'cmp' && cmpD) x.cls += cmpT.has(k) ? ' cdiff' : cmpD.has(k) ? ' cdiff2' : ' dim2';
   else if (focusT && !mine) x.cls += ' dim';
   return x;
@@ -99,7 +104,7 @@ function chips() {
   return state.teachers.map(t => `<button class="tchip ${kc(t)}" style="${tcol(t)}" data-act="focus" data-t="${t.id}" aria-pressed="${focusT === t.id}"
     title="${esc(`${t.name} · ${KIND[kc(t)]} · ${subj(t.subj)?.name || '과목 없음'} · 주 ${tHours(t)}시간`)}"><i></i>${esc(t.name)} <small>${t.grades.join('·')}학년</small></button>`).join('');
 }
-const MODES = { swap: '두 칸 바꾸기', move: '시간 옮기기', find: '빈 곳 찾기', cmp: '안 비교' };
+const MODES = { swap: '두 칸 바꾸기', move: '시간 옮기기', find: '빈 곳 찾기', cmp: '안 비교', stamp: '외부 수업 넣기' };
 function viewAll() {
   const keep = state, vs = cmpView(); if (vs) state = vs;
   try { return viewAllIn(); } finally { state = keep; }
@@ -124,11 +129,15 @@ function viewAllIn() {
     for (let g = 1; g <= G; g++) for (let c = 1; c <= state.classes[g - 1]; c++) fc += `<option value="${g}-${c}" ${findCls === g + '-' + c ? 'selected' : ''}>${g}-${c}</option>`;
     fc += '</select></label>';
   }
+  if (mode === 'stamp') fc = (state.stamps || []).slice(0, 6).map(x => `<button class="btn small" data-act="stPick" data-v="${esc(x)}" aria-pressed="${x === stName}">${esc(x)}</button>`).join('')
+    + '<input id="stIn" class="stin" type="text" maxlength="12" placeholder="새 이름 적고 Enter" aria-label="외부 수업 이름">'
+    + `<label class="chk"><input type="checkbox" data-f="stone" ${stOne ? 'checked' : ''}>같은 시간 한 반만</label>`;
   const nw = plan.warn.length;
   return `<div class="bar noprint">
       ${MODES[mode] ? `<span class="task">${MODES[mode]}</span><button class="btn small" data-act="done">끝내기 (Esc)</button>` : ''}${fc}
       <span class="sp"></span>
       <button class="chip ${nw ? 'bad' : 'ok'}" data-act="check">${nw ? '경고 ' + nw + '건' : '경고 없음'}</button>${plan.bad.size ? `<span class="chip bad">겹침 ${plan.bad.size}칸</span>` : ''}
+      ${mode === 'stamp' ? '' : '<button class="btn small" data-act="stamp" title="상담처럼 갑자기 들어온 수업을 담임 시간에 바로 넣습니다">외부 수업 넣기</button>'}
       <button class="btn small" data-act="alts">안 저장·비교${alts().length ? ' (' + alts().length + ')' : ''}</button>
       <button class="btn small" data-act="fresh" title="직접 고정한 칸은 그대로 두고 나머지를 처음부터 다시 배치합니다">처음부터 다시 배치</button>
       <button class="btn small" data-act="copy">표 복사</button>${EMBEDDED ? '' : '<button class="btn small" data-act="xlsx">엑셀 파일</button><button class="btn small" data-act="print">인쇄</button>'}
@@ -137,7 +146,7 @@ function viewAllIn() {
     <div class="status noprint" id="status" role="status"></div>
     <div class="mxwrap"><table class="mx"><colgroup><col class="cc">${'<col>'.repeat(5 * P)}</colgroup><thead><tr>${head1}</tr><tr>${head2}</tr></thead><tbody>${rows}</tbody></table></div>
     <div class="bar legend"><span><b class="jd" style="--tc:var(--t4)"></b>전담(색 = 선생님)</span><span><b class="co" style="--tc:var(--t6)"></b>협력강사 + 담임 임장</span>
-      <span><b class="fac" style="--tc:var(--t9)"></b>담임 수업(특별실 사용)</span><span><b class="hr"></b>담임</span><span><b class="free"></b>빈 시간</span><span><b class="hr fx"></b>직접 고정한 칸</span>
+      <span><b class="fac" style="--tc:var(--t9)"></b>담임 수업(특별실 사용)</span><span><b class="hr"></b>담임</span><span><b class="free"></b>빈 시간</span><span><b class="hr fx"></b>직접 고정한 칸</span><span><b class="ext"></b>외부 수업</span>
       <span><b class="hr"><i class="pm hard"></i></b>비워 둘 시간</span><span><b class="off"></b>수업 없음</span></div>`;
 }
 // 표가 한 화면에 들어가도록 줄 높이를 맞춘다. 학급이 많아 너무 낮아지면 읽을 만한 높이로 두고 표 안에서 스크롤한다.
@@ -166,6 +175,11 @@ function statusInfo() {
     const nm = esc(cmpA.name);
     return { cls: 'move', txt: `${cmpA.name}와 비교하는 중입니다. 전담·강사 수업이 다른 칸 ${cmpT ? cmpT.size : 0}개(굵은 테두리), 담임 수업만 다른 칸 ${cmpD ? cmpD.size - cmpT.size : 0}개(옅은 테두리). 지금 보는 것: ${cmpSide === 'alt' ? cmpA.name : '지금 시간표'}. Space 키로 번갈아 볼 수 있습니다.`,
       acts: `<span class="seg"><button data-act="cmpSide" data-v="now" aria-pressed="${cmpSide === 'now'}">지금</button><button data-act="cmpSide" data-v="alt" aria-pressed="${cmpSide === 'alt'}">${nm}</button></span><button class="btn small" data-act="altLoad" data-a="${cmpA.id}">이 안으로 바꾸기</button>` };
+  }
+  if (mode === 'stamp') {
+    if (!stName) return { cls: 'move', txt: `위 칸에 넣을 외부 수업 이름(예: 상담)을 적고 Enter를 누르세요${state.stamps?.length ? '. 전에 쓴 이름은 단추로 고르면 됩니다' : ''}.` };
+    let n = 0; for (const m of Object.values(stmap)) if (m.lv === 'on') n++;
+    return { txt: `${stName} 넣는 중(${n}칸). 담임 시간 칸을 누르면 넣고, 넣은 칸(파란 테두리)을 다시 누르면 뺍니다. 흐린 칸(전담·강사 시간)은 넣을 수 없습니다.` };
   }
   if (mode === 'find') {
     let ok = 0, mvn = 0; for (const m of Object.values(fmap)) m.lv === 'ok' ? ok++ : m.lv === 'move' && mvn++;
@@ -347,6 +361,7 @@ function prep() {
   if (mode !== 'move' || !focusT) mv = null;
   smap = mode === 'swap' && sel ? swapInfo(sel) : {};
   fmap = mode === 'find' ? findInfo() : {};
+  stmap = mode === 'stamp' && stName ? stampInfo() : {};
   cmpA = mode === 'cmp' ? alts().find(a => a.id === cmpId) : null;
   if (mode === 'cmp' && !cmpA) { mode = 'edit'; cmpSide = 'now'; }
   cmpC = cmpA ? altPlan(cmpA) : null; cmpD = cmpC?.pl ? new Set(diffKeys(state, plan, cmpC.st, cmpC.pl)) : null;
@@ -570,6 +585,7 @@ function openMenu(k, td) {
     + it('mEdit', '고치기', '과목·선생님·메모 바꾸기')
     + it('mSwap', '다른 칸과 바꾸기', '같은 반의 다른 시간과 자리 바꾸기')
     + (t ? it('mMove', `${t.name} 시간 옮기기`, '시작 자리를 바꿔 계단을 통째로 옮기기') + it('mFind', `${t.name} 수업 넣을 빈 곳 찾기`) : '')
+    + (!t && !fx ? it('mStamp', '외부 수업 넣기', '상담처럼 갑자기 들어온 수업. 이어서 여러 칸에') : '')
     + (pr ? it('mUnprot', '비워 둘 시간 풀기') : it('mProt', '비워 둘 시간으로 정하기', '통합학급 등: 전담 수업을 넣지 않음'))
     + (fx ? it('mUnfix', '고정 풀기', '자동 배치로 돌리기') : '');
   menuK = k; cm.hidden = false; td.classList.add('sel');
@@ -588,6 +604,7 @@ function menuAct(a) {
   const k = menuK, v = plan.grid[k] || {}; closeMenu(false); flash = null; hover = null;
   if (!k) return;
   if (a === 'mEdit') return openCell(k);
+  if (a === 'mStamp') return stampStart(k);
   if (a === 'mSwap') { mode = 'swap'; resetPick(); sel = k; drawer = { kind: '', k: '' }; return render(); }
   if (a === 'mMove' || a === 'mFind') {
     const t = teacher(v.t); if (!t) return;
@@ -602,13 +619,55 @@ function menuAct(a) {
   flash = { cls: 'ok', k, txt: `${cellName(k)}: ${a === 'mProt' ? '비워 둘 시간으로 정했습니다' : a === 'mUnprot' ? '비워 둘 시간을 풀었습니다' : '고정을 풀었습니다'}.` + (n ? ` 다른 수업 ${n}시간이 자리를 옮겼습니다.` : '') };
   renderStatus(); $(`#view td[data-k="${k}"]`)?.focus({ preventScroll: true });
 }
-function endTask() { mode = 'edit'; resetPick(); flash = null; findCls = ''; render(); }
+function endTask() { mode = 'edit'; resetPick(); flash = null; findCls = ''; stK = ''; render(); }
+// 외부 수업을 넣을 수 있는 칸: 전담·강사 시간과 직접 고친 칸은 막는다. '같은 시간 한 반만'이면 같은 이름이 그 시간 다른 반에 있을 때도 막는다.
+function stampInfo() {
+  const out = {}, at = {};
+  for (const [k, v] of Object.entries(plan.grid)) if (v.m && !v.s && v.memo === stName) { const [g, c, d, p] = k.split('-'); (at[d + '-' + p] ||= []).push(g + '-' + c); }
+  for (let g = 1; g <= G; g++) for (let c = 1; c <= state.classes[g - 1]; c++) for (let d = 0; d < 5; d++) for (let p = 0; p < state.periods[g - 1][d]; p++) {
+    const k = key(g, c, d, p), v = plan.grid[k] || {}, t = teacher(v.t), o = (at[d + '-' + p] || []).filter(x => x !== g + '-' + c);
+    out[k] = v.m && !v.s && v.memo === stName ? { lv: 'on', why: '넣은 칸, 누르면 뺍니다' }
+      : t ? { lv: 'no', why: `${t.name} ${kc(t) === 'co' ? '강사' : kc(t) === 'fac' ? '특별실' : '전담'} 수업 시간` }
+      : v.m ? { lv: 'no', why: '직접 고친 칸' + (v.memo ? '(' + v.memo + ')' : '') }
+      : stOne && o.length ? { lv: 'no', why: `같은 시간 ${o.join(', ')}반에 이미 ${stName}` }
+      : { lv: 'ok', why: v.s ? '담임 수업 시간' : '빈 시간' };
+  }
+  return out;
+}
+function stampStart(k) {
+  mode = 'stamp'; resetPick(); focusT = null; flash = null; drawer = { kind: '', k: '' };
+  stK = k || ''; stName = k ? '' : state.stamps?.[0] || '';
+  if (location.hash && location.hash !== '#all') location.hash = '#all';
+  render(); if (!stName) $('#stIn')?.focus();
+}
+function stampName(v) {
+  v = String(v || '').trim().slice(0, 12); if (!v) return;
+  stName = v; state.stamps = [v, ...(state.stamps || []).filter(x => x !== v)].slice(0, 8);
+  pushUndo(); snap = JSON.stringify(state); persist();
+  const k = stK; stK = ''; render();
+  if (k) stampAt(k);
+}
+function stampAt(k) {
+  const m = stmap[k];
+  if (!m || m.lv === 'no') { flash = { cls: 'no', k, txt: `${cellName(k)}: 넣을 수 없습니다(${m ? m.why : '수업이 없는 칸'}).` }; return renderStatus(); }
+  const on = m.lv === 'on', old = plan;
+  if (on) delete state.fixed[k]; else state.fixed[k] = { s: null, t: null, memo: stName };
+  changed('keep');
+  const n = moved(old, plan, new Set([k]));
+  flash = { cls: 'ok', k, txt: `${cellName(k)}${on ? '에서' : '에'} ${stName} 수업을 ${on ? '뺐습니다' : '넣었습니다'}.` + (n ? ` 다른 수업 ${n}시간이 자리를 옮겼습니다.` : '') };
+  renderStatus(); $(`#view td[data-k="${k}"]`)?.focus({ preventScroll: true });
+}
 
 /* ---------- 칸 누르기 ---------- */
 function cellClick(k, inMatrix, td) {
   if (!inMatrix) return openCell(k);
   if (mode === 'edit') return td ? openMenu(k, td) : openCell(k);
   if (mode === 'cmp') { hover = cmpHover(k); return renderStatus(); }
+  if (mode === 'stamp') {
+    hover = null;
+    if (stName) return stampAt(k);
+    stK = k; flash = { cls: 'move', k, txt: `${cellName(k)}에 넣습니다. 이름을 적거나 고르세요.` }; renderStatus(); return $('#stIn')?.focus();
+  }
   const v = plan.grid[k] || {};
   hover = null;
   if (mode === 'swap') {
@@ -1219,6 +1278,7 @@ document.addEventListener('change', e => {
   if (el.id === 'eT') { const t = teacher(el.value); if (t && subj(t.subj)) $('#eS').value = t.subj; return; }
   if (!f) return;
   if (f === 'fclass') { findCls = el.value; flash = null; return render(); }
+  if (f === 'stone') { stOne = el.checked; flash = null; return render(); }
   if (f === 'altname') { const x = alts().find(y => y.id === el.dataset.a); if (x) { x.name = el.value.trim().slice(0, 20) || x.name; pushUndo(); snap = JSON.stringify(state); persist(); render(); } return; }
   const g = +el.dataset.g, s = subj(el.dataset.s), t = teacher(el.dataset.t), r = room(el.dataset.r);
   const n = (lo, hi, def = 0) => TT.int(el.value, lo, hi, def);
@@ -1259,6 +1319,8 @@ document.addEventListener('click', async e => {
   const a = b.dataset.act; flash = null; hover = null;
   if (inMenu) menuAct(a);
   else if (a === 'done') { if (mode === 'cmp') cmpSide = 'now'; endTask(); }
+  else if (a === 'stamp') stampStart('');
+  else if (a === 'stPick') stampName(b.dataset.v);
   else if (a === 'alts') { drawer = drawer.kind === 'alts' ? { kind: '', k: '' } : { kind: 'alts', k: '' }; render(); if (drawer.kind) $('#altName')?.focus(); }
   else if (a === 'altSave') altSave();
   else if (a === 'altLoad') altLoad(b.dataset.a);
@@ -1352,6 +1414,7 @@ document.addEventListener('keydown', e => {
     if (e.isComposing) return;
     if (el.id === 'quick') { e.preventDefault(); quickAdd(); }
     else if (el.id === 'altName') { e.preventDefault(); altSave(); }
+    else if (el.id === 'stIn') { e.preventDefault(); stampName(el.value); }
     else if (drawer.kind === 'cell' && drw.contains(el) && tag !== 'BUTTON') { e.preventDefault(); saveCell(false); }
     else if (typing || tag === 'BUTTON' || tag === 'A') return;
     else if (mode === 'move' && mv && mv.pin && route() === 'all') { e.preventDefault(); commitMove(); }
@@ -1390,8 +1453,8 @@ document.addEventListener('mouseover', e => {
     if (!(mv && sameCur(mv.cur, cur))) showMove(cur, false);
     return;
   }
-  if (mode === 'swap' && !sel) return;
-  const m = mode === 'find' ? fmap[k] : smap[k];
+  if ((mode === 'swap' && !sel) || (mode === 'stamp' && !stName)) return;
+  const m = mode === 'find' ? fmap[k] : mode === 'stamp' ? stmap[k] : smap[k];
   if (mode === 'swap' && k === sel) hover = null;
   else hover = { cls: m ? m.lv : 'no', txt: `${cellName(k)}: ${LVWORD[m ? m.lv : 'no']}${m && m.why ? ' (' + m.why + ')' : m ? '' : ' (고른 학급이 아님)'}` };
   flash = null; renderStatus();

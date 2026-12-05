@@ -110,6 +110,8 @@ function normalize(data) {
     kept[k] = tid ? sid + '|' + tid : sid;
   }
   if (Object.keys(kept).length) S.base = kept;
+  // 외부 수업 넣기에서 쓴 이름(최근 것부터)
+  S.stamps = [...new Set((Array.isArray(data.stamps) ? data.stamps : []).map(x => String(x ?? '').trim().slice(0, 12)).filter(Boolean))].slice(0, 8);
   // 비교용으로 저장해 둔 안: 이 도구의 상태를 JSON 글로 담는다
   S.alts = [];
   for (const a of Array.isArray(data.alts) ? data.alts.slice(0, 8) : []) if (a && typeof a.data === 'string' && a.data.length < 2e6)
@@ -510,7 +512,8 @@ function generateOnce(S0, fresh) {
   }
 
   // 4. 담임 수업으로 나머지 채우기. 학급마다 다르게 나오도록 학급 번호로 만든 난수를 쓴다.
-  const spare = [];
+  const spare = [], extBy = {};
+  for (const [k, v] of Object.entries(S.fixed || {})) if (!v.s && v.memo) { const [g, c] = k.split('-'); extBy[g + '-' + c] = (extBy[g + '-' + c] || 0) + 1; }
   for (let g = 1; g <= G; g++) {
     const nc = S.classes[g - 1]; if (!nc) { spare.push(null); continue; }
     const sum = S.subjects.reduce((a, s) => a + eff(S, s.id, g), 0), cap = slots(S, g);
@@ -546,7 +549,7 @@ function generateOnce(S0, fresh) {
         free[bd].pop(); kept[bd]++; extra--;
       }
       need.sort((a, b) => (b.s.block ? 1 : 0) - (a.s.block ? 1 : 0) || b.n - a.n);
-      const short = [];
+      const short = []; let shortN = 0;
       for (const it of need) {
         while (it.n > 0) {
           if (it.s.block && it.n >= 2) {
@@ -568,14 +571,14 @@ function generateOnce(S0, fresh) {
             const sc = it.dc[d] * 100 - free[d].length + rnd() * 0.9;
             if (sc < bs) { bs = sc; bd = d; }
           }
-          if (bd < 0) { short.push(`${it.s.name} ${it.n}`); break; }
+          if (bd < 0) { short.push(`${it.s.name} ${it.n}`); shortN += it.n; break; }
           let bp = -1; bs = Infinity;
           for (const p of free[bd]) { const sc = it.pc[p] * 10 + rnd() * 9; if (sc < bs) { bs = sc; bp = p; } }
           grid[key(g, c, bd, bp)] = { s: it.s.id }; free[bd].splice(free[bd].indexOf(bp), 1);
           it.dc[bd]++; it.pc[bp]++; it.n--;
         }
       }
-      if (short.length) { const txt = short.join(', '); shortBy.set(txt, [...(shortBy.get(txt) || []), c]); }
+      if (short.length && shortN > (extBy[g + '-' + c] || 0)) { const txt = short.join(', '); shortBy.set(txt, [...(shortBy.get(txt) || []), c]); }
       let empty = 0; for (let d = 0; d < ND; d++) for (let p = 0; p < S.periods[g - 1][d]; p++) { const v = grid[key(g, c, d, p)]; if (!v || !v.s) empty++; }
       lo = Math.min(lo, empty); hi = Math.max(hi, empty);
     }

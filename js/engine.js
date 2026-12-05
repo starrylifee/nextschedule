@@ -205,6 +205,7 @@ function generate(S0, fresh) {
   }
   const room4 = r => avail.get(r)?.size ?? ND * P;
   const over = [];   // 칸보다 시간이 많은 사람·특별실: 강제로 넣은 뒤 관련 칸과 해결 방법을 붙인다
+  const r0 = r => r[0] === 'r';   // 특별실이 모자란 경우는 사람을 바꿔도 풀리지 않는다
   const rowsOfRes = r => order.filter(t => subjOf.has(t.subj) && resKeys(S, t).includes(r));
   for (const [r, n] of demand) {
     const cap = room4(r); if (n <= cap) continue;
@@ -212,7 +213,7 @@ function generate(S0, fresh) {
     const ts = rowsOfRes(r), hrs = ts.map(t => `${classesOf(S, t).length}개 반 × ${t.h}시간`).join(' + ');
     const name = r[0] === 'p' ? r.slice(2) : r[0] === 'r' ? roomOf(S, r.slice(2)).name : rowOf.get(r.slice(2)).name;
     const i = W(`${name}: ${hrs} = 주 ${n}시간인데, 수업할 수 있는 시간은 ${per} = ${cap}칸이라 ${n - cap}시간이 같은 시간에 겹칩니다.`, { tids: ts.map(t => t.id) });
-    over.push({ i, r, ts });
+    over.push({ i, r, ts, n, cap });
   }
 
   const placeRaw = (u, d, p) => {
@@ -467,13 +468,14 @@ function generate(S0, fresh) {
     const fm = forced.filter(u => o.ts.includes(u.t));
     notes[o.i].keys.push(...fm.flatMap(u => [...cellsOfU(u), ...u.hit]));
     if (fm.length) warn[o.i] += ` 겹치게 넣은 칸(${[...new Set(fm.map(u => u.g + '-' + u.c + ' ' + DAYS[u.d] + ' ' + (u.p + 1) + '교시'))].join(', ')})은 빨간 테두리로 보입니다.`;
-    const gs = [...new Set(o.ts.flatMap(t => classesOf(S, t).map(([g]) => g)))].sort((a, b) => a - b);
-    let bd = -1, bm = P;
-    for (let d = 0; d < ND; d++) if (o.ts.some(t => t.days[d])) { const m = Math.max(...gs.map(g => S.periods[g - 1][d])); if (m < bm) { bm = m; bd = d; } }
-    if (bd >= 0) notes[o.i].fixes.push({ type: 'period', grades: gs, d: bd, to: bm + 1, label: `${gs.join('·')}학년 ${DAYS[bd]}요일을 ${bm + 1}교시로 늘리기` });
+    // 교육과정 시수(요일별 교시)는 건드리지 않는다. 누가 가르치는지만 바꾸는 방법을 제안한다.
     const u = fm[0], t = u ? u.t : [...o.ts].sort((a, b) => classesOf(S, b).length - classesOf(S, a).length)[0];
-    const last = u ? [u.g, u.c] : t && classesOf(S, t).slice(-1)[0];
-    if (t && last && classesOf(S, t).length > 1) notes[o.i].fixes.push({ type: 'split', t: t.id, g: last[0], c: last[1], label: `${t.name}에서 ${last[0]}-${last[1]}반을 떼어 다른 선생님에게` });
+    if (!t || r0(o.r)) continue;
+    const need = Math.max(1, o.n - o.cap), mine = [...new Set(fm.filter(x => x.t === t).map(x => x.g + '-' + x.c))];
+    for (const [g, c] of [...classesOf(S, t)].reverse()) { if (mine.length >= need) break; if (!mine.includes(g + '-' + c)) mine.push(g + '-' + c); }
+    const cls = mine.slice(0, need).map(x => x.split('-').map(Number)), sname = subjOf.get(t.subj)?.name || '';
+    if (t.h > 0) notes[o.i].fixes.push({ type: 'less', t: t.id, cls, label: `${cls.map(x => x.join('-')).join(', ')}반 ${sname} 1시간은 담임이 맡기` });
+    if (classesOf(S, t).length > 1) notes[o.i].fixes.push({ type: 'split', t: t.id, cls: cls.slice(0, 1), label: `${t.name}에서 ${cls[0].join('-')}반을 떼어 다른 선생님에게` });
   }
 
   // 4. 담임 수업으로 나머지 채우기. 학급마다 다르게 나오도록 학급 번호로 만든 난수를 쓴다.

@@ -558,21 +558,31 @@ function showNote(i) {
   hover = { cls: 'bad', txt: plan.warn[i] }; renderStatus();
 }
 function hideNote() { if (!hover) return; hover = null; paint(); renderStatus(); }
+// 줄 t에서 [학년, 반] 목록을 뗀다. 남는 반은 그대로 같은 사람(같은 이름)이 맡는다.
+function detachClasses(t, list) {
+  for (const g of [...new Set(list.map(x => x[0]))]) {
+    const gone = new Set(list.filter(x => x[0] === g).map(x => x[1]));
+    const rest = TT.classesOf(state, t).filter(([a, c]) => a === g && !gone.has(c)).map(([, c]) => c);
+    if (t.grades.length > 1) {   // 여러 학년 줄: 그 학년만 따로 떼어 같은 이름의 줄로 둔다
+      t.grades = t.grades.filter(x => x !== g);
+      if (rest.length) state.teachers.splice(state.teachers.indexOf(t) + 1, 0, { ...t, id: uid('t'), grades: [g], cls: rest.join(','), days: [...t.days] });
+    } else if (rest.length) t.cls = rest.join(',');
+    else state.teachers = state.teachers.filter(x => x !== t);   // 맡은 반이 모두 빠지면 줄을 지운다(빈 담당 반은 '전체'라서)
+  }
+}
 function applyFix(i, j) {
   const f = plan.notes?.[i]?.fixes?.[j]; if (!f) return;
-  if (f.type === 'period') for (const g of f.grades) state.periods[g - 1][f.d] = Math.min(P, Math.max(state.periods[g - 1][f.d], f.to));
-  else if (f.type === 'split') {
-    const t = teacher(f.t); if (!t) return;
-    const rest = TT.classesOf(state, t).filter(([g, c]) => !(g === f.g && c === f.c)).filter(([g]) => g === f.g).map(([, c]) => c);
-    if (t.grades.length > 1) {   // 여러 학년 줄: 그 학년만 따로 떼어 같은 이름의 줄로 둔다(같은 사람)
-      t.grades = t.grades.filter(g => g !== f.g);
-      if (rest.length) state.teachers.splice(state.teachers.indexOf(t) + 1, 0, { ...t, id: uid('t'), grades: [f.g], cls: rest.join(','), days: [...t.days] });
-    } else t.cls = rest.join(',');
-    state.teachers.push(newRow({ name: `${subj(t.subj)?.name || t.name} 추가(${f.g}-${f.c})`, kind: t.kind, subj: t.subj, grades: [f.g], h: t.h, cls: String(f.c), room: t.room }));
+  const t = teacher(f.t); if (!t) return;
+  const base = { kind: t.kind, subj: t.subj, room: t.room, days: [...t.days], maxDay: t.maxDay };
+  detachClasses(t, f.cls);
+  for (const g of [...new Set(f.cls.map(x => x[0]))]) {
+    const cs = f.cls.filter(x => x[0] === g).map(x => x[1]).join(',');
+    if (f.type === 'less' && t.h > 1) state.teachers.push(newRow({ ...base, name: t.name, color: t.color, grades: [g], h: t.h - 1, cls: cs }));   // 같은 선생님이 한 시간 덜, 나머지는 담임
+    if (f.type === 'split') state.teachers.push(newRow({ ...base, name: `${subj(t.subj)?.name || t.name} 추가(${g}-${cs})`, grades: [g], h: t.h, cls: cs }));
   }
   state.sample = false; hover = null;
   changed('set');
-  flash = { cls: 'ok', txt: `"${f.label}"를 적용했습니다.` + (f.type === 'split' ? ' 새로 생긴 선생님의 이름은 설정 탭에서 바꿔 주세요.' : '') + ' 되돌리기(Ctrl+Z)로 취소할 수 있습니다.' };
+  flash = { cls: 'ok', txt: `"${f.label}"를 적용했습니다. 교육과정 시수는 그대로입니다.` + (f.type === 'split' ? ' 새로 생긴 선생님의 이름은 설정 탭에서 바꿔 주세요.' : ' 그 시간은 담임 수업으로 채워집니다.') + ' 되돌리기(Ctrl+Z)로 취소할 수 있습니다.' };
   renderStatus();
 }
 
@@ -965,7 +975,7 @@ function wizShow() {
     <div class="wz-add"><input type="text" id="wzQ" placeholder="예: 영어 34 2" aria-label="전담 추가"><button class="btn primary" data-w="add">추가</button></div>
     <p class="wz-msg${W.ok ? ' ok' : ''}" role="status">${esc(W.msg)}</p>
     <ul class="wz-list">${d.teachers.map(t => W.edit === t.id ? wizEditRow(d, t) : `<li class="wz-item" data-w="edit" data-t="${t.id}" tabindex="0" title="눌러서 고치기"><span class="sw ${kc(t)}" style="${tcol(t)}"></span><b>${esc(t.name)}</b>${esc(wzSubj(d, t.subj))} · ${t.grades.join('·')}학년 · 학급당 주 ${t.h}시간${t.cls ? ' · ' + esc(t.cls) + '반' : ''}${kc(t) === 'co' ? ' · 협력강사' : kc(t) === 'fac' ? ' · 담임 수업(특별실)' : ''}<span class="wz-hint">고치기</span><button class="btn x" data-w="del" data-t="${t.id}" aria-label="${esc(t.name)} 빼기">×</button></li>`).join('') || '<li class="muted">아직 없습니다. 위 칸에 적거나 아래 예시를 눌러 보세요.</li>'}</ul>
-    <div class="wz-ex">예시 넣기 ${['영어 34 2', '영어 56 3', '과학 34 3', '과학 56 3', '체육 56 2', '체육 34 1 협력', '도덕 3-4 1'].map(x => `<button data-w="ex" data-v="${x}">${x}</button>`).join('')}</div>`;
+    <div class="wz-ex">예시 넣기 ${['영어 34 2', '영어 5 3', '영어 6 3', '과학 34 3', '과학 5 3', '과학 6 3', '체육 34 1 협력', '도덕 3-4 1'].map(x => `<button data-w="ex" data-v="${x}">${x}</button>`).join('')}</div>`;
   else {
     const p = TT.generate(d), rows = Object.values(p.rows);
     const want = rows.reduce((a, r) => a + r.want, 0), lack = rows.reduce((a, r) => a + Math.max(0, r.want - r.placed) + (r.forced || 0), 0);
@@ -1004,11 +1014,25 @@ function wizSave() {
   return true;
 }
 function wizFocus() { (wz.querySelector('.wz-edit input') || wz.querySelector('#wzQ') || wz.querySelector('.wz-body input') || wz.querySelector('[data-w=next]')).focus(); }
+// 이름이 같은 줄(한 사람)이 맡는 주당 시간과, 그 사람이 수업할 수 있는 칸(맡은 학년의 교시·수업 요일 기준)
+function personLoad(st, name) {
+  const rows = st.teachers.filter(t => t.name.trim() === name.trim() && TT.kc(t) !== 'fac');
+  let need = 0; const per = [0, 0, 0, 0, 0];
+  for (const t of rows) {
+    const cl = TT.classesOf(st, t); need += cl.length * t.h;
+    for (let d = 0; d < 5; d++) if (t.days[d]) for (const [g] of cl) per[d] = Math.max(per[d], st.periods[g - 1][d]);
+  }
+  return { need, cap: per.reduce((a, b) => a + b, 0), per: DAYS.map((dn, d) => per[d] ? dn + per[d] : '').filter(Boolean).join('·') };
+}
 function wizAdd(txt) {
   const keep = state; let r;
   state = W.d; try { r = parseQuick(txt); } finally { state = keep; }
   if (typeof r === 'string') { W.msg = r; W.ok = false; }
-  else { W.d.teachers.push(r); W.msg = `${r.name}: 넣었습니다.`; W.ok = true; }
+  else {
+    W.d.teachers.push(r); W.msg = `${r.name}: 넣었습니다.`; W.ok = true;
+    const over = personLoad(W.d, r.name);
+    if (over.need > over.cap) { W.ok = false; W.msg = `${r.name}: 넣었지만 한 사람이 주 ${over.need}시간을 맡게 됩니다. 수업할 수 있는 시간은 ${over.per} = ${over.cap}칸이라 불가능합니다. "영어 5 3", "영어 6 3"처럼 학년을 나눠 다른 이름으로 넣어 주세요(목록에서 눌러 고칠 수 있습니다).`; }
+  }
   wizShow(); wizFocus();
   return typeof r !== 'string';
 }

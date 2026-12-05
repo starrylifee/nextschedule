@@ -7,6 +7,7 @@
   --ok: #1F7A4D; --ok-bg: #E4F3EA; --warn: #8A5A00; --warn-bg: #FCF0D6; --warn-line: #B87900; --bad: #B42318; --bad-bg: #FBE3E1;
   --t0:#F6B5A8; --t1:#F9D58A; --t2:#BFE0A0; --t3:#9ADBD0; --t4:#A9CDF5;
   --t5:#C9B9F2; --t6:#F2B3DA; --t7:#D9C3A5; --t8:#B8E3F0; --t9:#E0E08A;
+  --t10:#F7C59F; --t11:#A7E3B5; --t12:#B5C3F5; --t13:#E7B5F2; --t14:#F2D0C9; --t15:#C5DDD6;
   --r: 8px;
 }
 * { box-sizing: border-box; }
@@ -390,3 +391,27 @@ ul.alts p b, .alt-now b { color: var(--ink); }
 .alt-h small { color: var(--ink-3); white-space: nowrap; }
 .alt-b { display: flex; gap: .35rem; margin-top: .5rem; }
 .drawer { overflow-x: hidden; }
+/* 2부제 급식 시차 · 격주 · 동시 코티칭 · 불가 시간 */
+.mx thead th.st { font-size: .72rem; letter-spacing: -.04em; }
+.mini.st th:first-child { width: 3.5rem; font-size: .76rem; letter-spacing: -.04em; }
+td.split { background: linear-gradient(135deg, var(--tc, var(--surface)) 48.5%, var(--rule) 48.5% 51.5%, var(--tc2, var(--surface)) 51.5%) !important; color: var(--ink); font-weight: 700; }
+.comk { position: absolute; right: 1px; bottom: 0; font-style: normal; font-size: 9px; font-weight: 800; line-height: 1; color: var(--accent); pointer-events: none; }
+.mini td.blk { background: repeating-linear-gradient(135deg, #EFEFEC 0 4px, #E3E3DE 4px 6px); color: var(--ink-3); font-size: .72rem; }
+.room-list { display: flex; flex-direction: column; gap: .6rem; max-width: 48rem; }
+.room-item { border: 1px solid var(--line); border-radius: 8px; padding: .55rem .7rem; background: var(--soft); display: flex; flex-direction: column; gap: .45rem; }
+.room-head { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.room-head .btn.x { margin-left: auto; }
+.offbox { display: flex; flex-direction: column; gap: .3rem; }
+.offgrid { border-collapse: collapse; width: auto; background: var(--surface); }
+.offgrid th, .offgrid td { border: 1px solid var(--line); padding: 0; text-align: center; }
+.offgrid th { background: var(--soft); font-size: .78rem; color: var(--ink-2); font-weight: 600; padding: .18rem .45rem; cursor: pointer; user-select: none; }
+.offgrid th:hover { background: var(--accent-bg); color: var(--accent); }
+.offgrid td button { all: unset; box-sizing: border-box; display: block; width: 2.5rem; height: 1.65rem; cursor: pointer; font-size: .74rem; font-weight: 700; color: var(--ink-3); }
+.offgrid td button:hover { background: var(--accent-bg); }
+.offgrid td button[aria-pressed="true"] { background: var(--bad-bg); color: var(--bad); }
+.stagger-bar { margin-top: .75rem; padding: .6rem .8rem; background: var(--soft); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; gap: .3rem; max-width: 44rem; }
+.stagger-bar .check { font-weight: 700; color: var(--ink); }
+.stagger-bar small { color: var(--ink-2); font-size: .86rem; }
+.wktag { display: inline-block; font-size: .72rem; font-weight: 700; padding: .04rem .3rem; border-radius: 4px; background: var(--accent-bg); color: var(--accent); margin-left: .2rem; vertical-align: 1px; }
+.grid.rows select.wk { width: 4.8rem; }
+

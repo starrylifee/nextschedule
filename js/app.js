@@ -1,6 +1,6 @@
 /* 화면, 입력, 저장. 배치 계산은 js/engine.js(TT)에 있다. */
 'use strict';
-const { DAYS, P, G, NCOL, key, uid, kc } = TT;
+const { DAYS, MAXP, G, NCOL, key, uid, kc, fmtH, wLabel, cellParts } = TT;
 const LS = 'elem-timetable-v1', FILE = '시간표-데이터.json';
 const EMBEDDED = (() => { try { return window.self !== window.top; } catch { return true; } })();
 const $ = (s, r = document) => r.querySelector(s);
@@ -33,38 +33,76 @@ const eff = (sid, g) => TT.eff(state, sid, g);
 const slots = g => TT.slots(state, g);
 const KIND = { jd: '전담', co: '협력강사', fac: '담임 수업(특별실 사용)' };
 const tHours = t => TT.rowHours(state, t);
+const tlOf = (pl = plan, st = state) => pl?.timeline || TT.dayTimeline(st);
 const tcol = t => `--tc:var(--t${((t.color % NCOL) + NCOL) % NCOL})`;
+const tcolVar = (t, v = '--tc') => `${v}:var(--t${((t.color % NCOL) + NCOL) % NCOL})`;
 const cellName = k => { const [g, c, d, p] = k.split('-').map(Number); return `${g}-${c} ${DAYS[d]} ${p + 1}교시`; };
 const classOf = k => k.split('-').slice(0, 2).join('-');
 const timeOf = k => k.split('-').slice(2).join('-');
 // 배치한 결과를 '지난 배치'로 함께 저장한다. 다음에 칸을 고칠 때 나머지 수업이 제자리에 남는다.
 function generate() { plan = TT.generate(state); state.base = TT.baseOf(plan); snap = JSON.stringify(state); }
-function dropBase(id) { if (state.base) for (const k in state.base) if (state.base[k].endsWith('|' + id)) delete state.base[k]; }
+function dropBase(id) {
+  if (!state.base) return;
+  for (const k in state.base) if (state.base[k].split(';').some(x => x.endsWith('|' + id))) delete state.base[k];
+}
 // 전담·강사 수업 가운데 자리가 달라진 시간 수
-function moved(a, b, skip) { let n = 0; for (const [k, v] of Object.entries(b.grid)) if (v.t && !(skip && skip.has(k)) && a.grid[k]?.t !== v.t) n++; return n; }
+function moved(a, b, skip) {
+  const sig = v => cellParts(v).map(x => `${x.w}:${x.t || ''}:${(x.co || []).map(c => c.t).join(',')}`).join(';');
+  let n = 0;
+  for (const [k, v] of Object.entries(b.grid)) if (cellParts(v).some(x => x.t || x.co?.length) && !(skip && skip.has(k)) && sig(a.grid[k]) !== sig(v)) n++;
+  return n;
+}
 const shown = () => mode === 'move' && mv ? mv.plan : mode === 'cmp' && cmpSide === 'alt' && cmpC?.pl ? cmpC.pl : plan;
 
 /* ---------- 그리기 ---------- */
+function partDesc(e) {
+  if (!e) return { s: null, t: null, r: null, coNames: [], who: '빈 시간', short: '' };
+  const s = subj(e.s), t = teacher(e.t), r = room(e.r);
+  const coList = (e.co || []).map(x => teacher(x.t)).filter(Boolean);
+  const coNames = coList.map(x => x.name);
+  let who = t ? (kc(t) === 'co' ? `${t.name}(협력) + 담임 임장` : kc(t) === 'fac' ? `담임 · ${r ? r.name : t.name} 사용` : `${t.name}(전담)`) : s ? '담임' : '빈 시간';
+  if (coNames.length) who += ` + ${coNames.join(', ')}(협력)`;
+  return { s, t, r, coList, coNames, who, short: s ? s.short : e.memo ? [...e.memo].slice(0, 2).join('') : '' };
+}
 function cellInfo(g, c, d, p, pl = plan) {
   const k = key(g, c, d, p);
   if (p >= state.periods[g - 1][d]) return { k, cls: 'off', txt: '', title: '', style: '', mark: '' };
-  const v = pl.grid[k], s = v && subj(v.s), t = v && teacher(v.t), r = v && room(v.r), pr = state.protect[k];
+  const v = pl.grid[k], pr = state.protect[k], tl = tlOf(pl);
+  const sl = tl.slotOf(g, p), slNote = tl.staggered && sl.split ? `(${sl.label})` : '';
+  if (v?.split) {
+    const o = partDesc(v.odd), e = partDesc(v.even);
+    let cls = 'split';
+    if (v.odd?.m || v.even?.m) cls += ' fx';
+    if (v.odd?.memo || v.even?.memo) cls += ' memo';
+    if (pl.bad.has(k)) cls += ' bad';
+    const st = [o.t ? tcolVar(o.t, '--tc') : '--tc:var(--surface)', e.t ? tcolVar(e.t, '--tc2') : '--tc2:var(--surface)'].join(';');
+    const hasCo = !!(o.coNames?.length || e.coNames?.length);
+    const title = `${g}-${c} ${DAYS[d]} ${p + 1}교시${slNote} · [홀수주] ${o.s ? o.s.name : '빈 시간'} (${o.who}) / [짝수주] ${e.s ? e.s.name : '빈 시간'} (${e.who})`
+      + (pr ? ` · 비워 둘 시간(${pr.lv === 'hard' ? '절대 넣지 않기' : '가능하면 피하기'}${pr.memo ? ', ' + pr.memo : ''})` : '') + (pl.bad.has(k) ? ' · 같은 시간에 겹침' : '');
+    const txt = `${o.short || '-'}/${e.short || '-'}`;
+    const mark = (pr ? `<i class="pm ${pr.lv === 'hard' ? 'hard' : 'soft'}"></i>` : '') + (hasCo ? '<i class="comk">+</i>' : '');
+    return { k, cls, txt, title, style: st, mark, v, s: o.s || e.s, t: o.t || e.t, r: o.r || e.r, split: { o, e } };
+  }
+  const d0 = partDesc(v), { s, t, r, coNames } = d0;
   let cls = v && !v.s && v.memo ? 'ext' : !v || !v.s ? 'free' : t ? kc(t) : 'hr';
   if (v?.m && cls !== 'ext') cls += ' fx';
   if (v?.memo && cls !== 'ext') cls += ' memo';
   if (pl.bad.has(k)) cls += ' bad';
-  const who = t ? (kc(t) === 'co' ? `${t.name}(협력) + 담임 임장` : kc(t) === 'fac' ? `담임 · ${r ? r.name : t.name} 사용` : `${t.name}(전담)`) : s ? '담임' : '빈 시간';
-  const title = `${g}-${c} ${DAYS[d]} ${p + 1}교시 · ${s ? s.name : '비어 있음'} · ${who}${r && !(t && kc(t) === 'fac') ? ' · ' + r.name : ''}${v?.memo ? ' · ' + v.memo : ''}`
+  const title = `${g}-${c} ${DAYS[d]} ${p + 1}교시${slNote} · ${s ? s.name : '비어 있음'} · ${d0.who}${r && !(t && kc(t) === 'fac') ? ' · ' + r.name : ''}${v?.memo ? ' · ' + v.memo : ''}`
     + (v?.f === 2 ? ' · 자리가 없어 하루 최대 시간을 넘겨 넣은 수업' : v?.f ? ' · 시간이 모자라 다른 반 수업과 겹치게 넣은 수업' : '')
     + (pr ? ` · 비워 둘 시간(${pr.lv === 'hard' ? '절대 넣지 않기' : '가능하면 피하기'}${pr.memo ? ', ' + pr.memo : ''})` : '') + (pl.bad.has(k) ? ' · 같은 시간에 겹침' : '');
-  return { k, cls, txt: s ? s.short : v?.memo ? [...v.memo].slice(0, 2).join('') : '', title, style: t ? tcol(t) : '', mark: pr ? `<i class="pm ${pr.lv === 'hard' ? 'hard' : 'soft'}"></i>` : '', v, s, t, r };
+  const mark = (pr ? `<i class="pm ${pr.lv === 'hard' ? 'hard' : 'soft'}"></i>` : '') + (coNames?.length ? '<i class="comk">+</i>' : '');
+  return { k, cls, txt: d0.short, title, style: t ? tcol(t) : '', mark, v, s, t, r, coNames };
 }
 const LVWORD = { ok: '바로 됩니다', move: '다른 수업을 옮기면 됩니다', no: '안 됩니다', on: '넣은 칸' };
 // 전체 표의 한 칸. 지금 하는 작업에 따른 표시(고른 칸, 흐리게, 가능·불가)를 더한다.
+function cellHasT(v, tid) {
+  return !!tid && cellParts(v).some(pt => pt.t === tid || (pt.co || []).some(c => c.t === tid));
+}
 function cellView(g, c, d, p, pl) {
   const x = cellInfo(g, c, d, p, pl);
   if (x.cls === 'off') return x;
-  const k = x.k, mine = x.v?.t === focusT;
+  const k = x.k, mine = cellHasT(x.v, focusT);
   if (drawer.k === k) x.cls += ' sel';
   if (mode === 'swap' && sel) {
     const m = smap[k];
@@ -93,7 +131,8 @@ function paint(pl = shown()) {
 function paintIn(pl) {
   for (const td of document.querySelectorAll('#view .mx td[data-k]')) {
     const [g, c, d, p] = td.dataset.k.split('-').map(Number), x = cellView(g, c, d, p, pl);
-    const cls = x.cls + (p ? '' : ' d0'), html = esc(x.txt) + x.mark;
+    const isD0 = td.dataset.d0 === '1';
+    const cls = x.cls + (isD0 ? ' d0' : ''), html = esc(x.txt) + x.mark;
     if (td.className !== cls) td.className = cls;
     if ((td.getAttribute('style') || '') !== x.style) td.setAttribute('style', x.style);
     if (td._h !== html) { td.innerHTML = html; td._h = html; }
@@ -102,7 +141,7 @@ function paintIn(pl) {
 }
 function chips() {
   return state.teachers.map(t => `<button class="tchip ${kc(t)}" style="${tcol(t)}" data-act="focus" data-t="${t.id}" aria-pressed="${focusT === t.id}"
-    title="${esc(`${t.name} · ${KIND[kc(t)]} · ${subj(t.subj)?.name || '과목 없음'} · 주 ${tHours(t)}시간`)}"><i></i>${esc(t.name)} <small>${t.grades.join('·')}학년</small></button>`).join('');
+    title="${esc(`${t.name} · ${KIND[kc(t)]}${t.pair ? '(동시)' : ''} · ${subj(t.subj)?.name || '과목 없음'}${t.week ? ' · ' + wLabel(t.week) : ''} · 주 ${fmtH(tHours(t))}시간`)}"><i></i>${esc(t.name)} <small>${t.grades.join('·')}학년${t.week ? '·' + (t.week === 'odd' ? '홀' : '짝') : ''}${t.pair ? '·합동' : ''}</small></button>`).join('');
 }
 const MODES = { swap: '두 칸 바꾸기', move: '시간 옮기기', find: '빈 곳 찾기', cmp: '안 비교', stamp: '외부 수업 넣기' };
 function viewAll() {
@@ -110,17 +149,27 @@ function viewAll() {
   try { return viewAllIn(); } finally { state = keep; }
 }
 function viewAllIn() {
-  const pl = shown();
+  const pl = shown(), tl = tlOf(pl);
   let head1 = '<th class="cl" rowspan="2">학급</th>', head2 = '';
-  DAYS.forEach(d => { head1 += `<th class="dh d0" colspan="${P}">${d}</th>`; for (let p = 0; p < P; p++) head2 += `<th class="${p ? '' : 'd0'}">${p + 1}</th>`; });
+  DAYS.forEach(d => {
+    head1 += `<th class="dh d0" colspan="${tl.ns}">${d}</th>`;
+    tl.slots.forEach((sl, si) => { head2 += `<th class="${si ? '' : 'd0'}${sl.split ? ' st' : ''}" title="${esc(sl.label)}">${esc(sl.short)}</th>`; });
+  });
   let rows = '';
   for (let g = 1; g <= G; g++) for (let c = 1; c <= state.classes[g - 1]; c++) {
     rows += `<tr class="${c === 1 ? 'gs' : ''}"><th class="cl">${g}-${c}</th>`;
-    for (let d = 0; d < 5; d++) for (let p = 0; p < P; p++) {
-      const x = cellView(g, c, d, p, pl);
-      rows += x.cls === 'off' ? `<td class="off${p ? '' : ' d0'}"></td>`
-        : `<td class="${x.cls}${p ? '' : ' d0'}" style="${x.style}" data-k="${x.k}" tabindex="0" title="${esc(x.title)}">${esc(x.txt)}${x.mark}</td>`;
-    }
+    for (let d = 0; d < 5; d++) tl.slots.forEach((sl, si) => {
+      const d0 = si === 0;
+      const active = sl.p < state.periods[g - 1][d] && tl.slotOf(g, sl.p).idx === sl.idx;
+      if (!active) {
+        const why = sl.split && sl.p < state.periods[g - 1][d] ? `${g}학년 점심시간` : '';
+        rows += `<td class="off${d0 ? ' d0' : ''}"${why ? ` title="${esc(why)}"` : ''}></td>`;
+        return;
+      }
+      const x = cellView(g, c, d, sl.p, pl);
+      rows += x.cls === 'off' ? `<td class="off${d0 ? ' d0' : ''}"></td>`
+        : `<td class="${x.cls}${d0 ? ' d0' : ''}" style="${x.style}" data-k="${x.k}" data-d0="${d0 ? 1 : 0}" tabindex="0" title="${esc(x.title)}">${esc(x.txt)}${x.mark}</td>`;
+    });
     rows += '</tr>';
   }
   let fc = '';
@@ -136,6 +185,8 @@ function viewAllIn() {
   return `<div class="bar noprint">
       ${MODES[mode] ? `<span class="task">${MODES[mode]}</span><button class="btn small" data-act="done">끝내기 (Esc)</button>` : ''}${fc}
       <span class="sp"></span>
+      ${tl.staggered ? '<span class="chip info" title="학년별 점심 시차(2부제 급식)를 반영해 4교시를 나눠 표시합니다">2부제 급식</span>' : ''}
+      ${tl.mp > 6 ? `<span class="chip info">${tl.mp}교시</span>` : ''}
       <button class="chip ${nw ? 'bad' : 'ok'}" data-act="check">${nw ? '경고 ' + nw + '건' : '경고 없음'}</button>${plan.bad.size ? `<span class="chip bad">겹침 ${plan.bad.size}칸</span>` : ''}
       ${mode === 'stamp' ? '' : '<button class="btn small" data-act="stamp" title="상담처럼 갑자기 들어온 수업을 담임 시간에 바로 넣습니다">외부 수업 넣기</button>'}
       <button class="btn small" data-act="alts">안 저장·비교${alts().length ? ' (' + alts().length + ')' : ''}</button>
@@ -144,10 +195,10 @@ function viewAllIn() {
     </div>
     <div class="bar noprint">${chips()}</div>
     <div class="status noprint" id="status" role="status"></div>
-    <div class="mxwrap"><table class="mx"><colgroup><col class="cc">${'<col>'.repeat(5 * P)}</colgroup><thead><tr>${head1}</tr><tr>${head2}</tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="mxwrap"><table class="mx"><colgroup><col class="cc">${'<col>'.repeat(5 * tl.ns)}</colgroup><thead><tr>${head1}</tr><tr>${head2}</tr></thead><tbody>${rows}</tbody></table></div>
     <div class="bar legend"><span><b class="jd" style="--tc:var(--t4)"></b>전담(색 = 선생님)</span><span><b class="co" style="--tc:var(--t6)"></b>협력강사 + 담임 임장</span>
-      <span><b class="fac" style="--tc:var(--t9)"></b>담임 수업(특별실 사용)</span><span><b class="hr"></b>담임</span><span><b class="free"></b>빈 시간</span><span><b class="hr fx"></b>직접 고정한 칸</span><span><b class="ext"></b>외부 수업</span>
-      <span><b class="hr"><i class="pm hard"></i></b>비워 둘 시간</span><span><b class="off"></b>수업 없음</span></div>`;
+      <span><b class="fac" style="--tc:var(--t9)"></b>담임 수업(특별실 사용)</span><span><b class="split" style="--tc:var(--t2);--tc2:var(--t4)"></b>격주(홀/짝)</span><span><b class="hr"></b>담임</span><span><b class="free"></b>빈 시간</span><span><b class="hr fx"></b>직접 고정한 칸</span><span><b class="ext"></b>외부 수업</span>
+      <span><b class="hr"><i class="pm hard"></i></b>비워 둘 시간</span><span><b class="hr"><i class="comk">+</i></b>동시 코티칭</span><span><b class="off"></b>수업 없음/점심</span></div>`;
 }
 // 표가 한 화면에 들어가도록 줄 높이를 맞춘다. 학급이 많아 너무 낮아지면 읽을 만한 높이로 두고 표 안에서 스크롤한다.
 function fitMatrix() {
@@ -197,9 +248,14 @@ function renderStatus() {
   el.className = 'status noprint' + (s.cls ? ' ' + s.cls : '');
   el.innerHTML = `<span class="txt" title="${esc(s.txt)}">${esc(s.txt)}</span>${s.acts ? `<span class="acts">${s.acts}</span>` : ''}`;
 }
-function mini(cellFn) {
-  let h = `<table class="mini"><thead><tr><th></th>${DAYS.map(d => `<th>${d}</th>`).join('')}</tr></thead><tbody>`;
-  for (let p = 0; p < P; p++) { h += `<tr><th>${p + 1}</th>`; for (let d = 0; d < 5; d++) h += cellFn(d, p); h += '</tr>'; }
+function mini(cellFn, rowLabels, staggered) {
+  const labels = rowLabels || Array.from({ length: TT.maxP(state) }, (_, i) => String(i + 1));
+  let h = `<table class="mini${staggered ? ' st' : ''}"><thead><tr><th></th>${DAYS.map(d => `<th>${d}</th>`).join('')}</tr></thead><tbody>`;
+  for (let r = 0; r < labels.length; r++) {
+    h += `<tr><th>${esc(labels[r])}</th>`;
+    for (let d = 0; d < 5; d++) h += cellFn(d, r);
+    h += '</tr>';
+  }
   return h + '</tbody></table>';
 }
 const seqPct = r => r && r.seqAll ? Math.round(r.seqOk / r.seqAll * 100) + '%' : '';
@@ -213,101 +269,193 @@ const outBar = (v, extra = '') => EMBEDDED ? '' : `<span class="sp"></span>${ext
 function viewTeachers() {
   const ppl = people();
   if (!ppl.length) return `<div class="empty">등록된 전담 교사나 강사가 없습니다. <a href="#setup">설정</a>에서 추가하세요.</div>`;
-  const by = {};
-  for (const [k, v] of Object.entries(plan.grid)) if (v.t) { const [g, c, d, p] = k.split('-'); (by[v.t] ||= {})[d + '-' + p] = { g, c, k }; }
+  const tl = tlOf(), by = {};
+  const addHit = (tid, g, c, d, sIdx, k, w, isCo) => {
+    ((by[tid] ||= {})[d + '-' + sIdx] ||= []).push({ g, c, k, w, isCo });
+  };
+  for (const [k, v] of Object.entries(plan.grid)) {
+    const [g, c, d, p] = k.split('-').map(Number), sIdx = tl.slotOf(g, p).idx;
+    for (const pt of cellParts(v)) {
+      if (pt.t) addHit(pt.t, g, c, d, sIdx, k, pt.w, false);
+      if (pt.co) for (const co of pt.co) addHit(co.t, g, c, d, sIdx, k, pt.w, true);
+    }
+  }
+  const labels = tl.slots.map(s => s.short);
   return `<div class="bar noprint"><span class="muted">한글 파일은 A4 한 쪽에 한 사람씩 큰 표로 만듭니다.</span>${outBar('teachers')}</div><div class="pane"><div class="cards">${ppl.map(({ name, rows }) => {
-    const m = {}; let n = 0, want = 0, ok = 0, all = 0;
-    for (const t of rows) { for (const [dp, x] of Object.entries(by[t.id] || {})) { m[dp] = { ...x, t }; n++; } want += tHours(t); const r = plan.rows[t.id]; if (r) { ok += r.seqOk; all += r.seqAll; } }
+    const m = {}, offSets = rows.map(t => new Set(t.off || []));
+    let n = 0, want = 0, ok = 0, all = 0;
+    for (const t of rows) {
+      for (const [ds, arr] of Object.entries(by[t.id] || {})) {
+        for (const x of arr) { (m[ds] ||= []).push({ ...x, t }); n += x.w ? 0.5 : 1; }
+      }
+      want += tHours(t); const r = plan.rows[t.id]; if (r) { ok += r.seqOk; all += r.seqAll; }
+    }
+    n = Math.round(n * 10) / 10; want = Math.round(want * 10) / 10;
     const t0 = rows[0], sj = [...new Set(rows.map(t => subj(t.subj)?.name || '?'))].join('·');
     return `<section class="card"><h3><span class="sw ${kc(t0)}" style="${tcol(t0)}"></span>${esc(name)}
-      <small class="${n !== want ? 'w' : ''}">${kc(t0) === 'co' ? '협력강사' : '전담'} · ${esc(sj)} · 주 ${n}${n !== want ? '/' + want : ''}시간${all ? ' · 순서 ' + Math.round(ok / all * 100) + '%' : ''}</small></h3>
-      ${mini((d, p) => { const x = m[d + '-' + p]; return x ? `<td class="${kc(x.t)}${plan.bad.has(x.k) ? ' bad' : ''}${drawer.k === x.k ? ' sel' : ''}" style="${tcol(x.t)}" data-k="${x.k}" tabindex="0">${x.g}-${x.c}</td>` : '<td></td>'; })}</section>`;
+      <small class="${n !== want ? 'w' : ''}">${kc(t0) === 'co' ? '협력강사' : '전담'} · ${esc(sj)} · 주 ${fmtH(n)}${n !== want ? '/' + fmtH(want) : ''}시간${all ? ' · 순서 ' + Math.round(ok / all * 100) + '%' : ''}</small></h3>
+      ${mini((d, si) => {
+        const arr = m[d + '-' + si], sl = tl.slots[si];
+        if (!arr || !arr.length) {
+          const blk = rows.every((t, i) => !t.days[d] || TT.isOff(offSets[i], d, sl));
+          return blk ? '<td class="blk" title="수업 불가">불가</td>' : '<td></td>';
+        }
+        const x = arr[0];
+        if (arr.length === 1) {
+          const sub = [x.w ? wLabel(x.w) : '', x.isCo ? '합동' : ''].filter(Boolean).join('·');
+          return `<td class="${kc(x.t)}${plan.bad.has(x.k) ? ' bad' : ''}${drawer.k === x.k ? ' sel' : ''}" style="${tcol(x.t)}" data-k="${x.k}" tabindex="0">${x.g}-${x.c}${sub ? `<small>${esc(sub)}</small>` : ''}</td>`;
+        }
+        const odd = arr.find(a => a.w === 'odd') || arr[0], even = arr.find(a => a.w === 'even') || arr[1];
+        const txt = `${odd.g}-${odd.c}/${even.g}-${even.c}`;
+        const bad = arr.some(a => plan.bad.has(a.k)) ? ' bad' : '';
+        return `<td class="split${bad}${drawer.k === odd.k ? ' sel' : ''}" style="${tcolVar(odd.t, '--tc')};${tcolVar(even.t, '--tc2')}" data-k="${odd.k}" tabindex="0" title="${esc(`홀수주 ${odd.g}-${odd.c} / 짝수주 ${even.g}-${even.c}`)}">${txt}<small>홀/짝</small></td>`;
+      }, labels, tl.staggered)}</section>`;
   }).join('')}</div>
   <p class="note">순서는 반 차례대로(예: 1반 다음 2반) 이어진 비율입니다. 이름이 같으면 한 사람의 시간표로 합쳐 보여 줍니다. 칸을 누르면 고칠 수 있습니다.</p></div>`;
 }
 function viewRooms() {
-  const cards = [];
-  const card = (title, sub, m) => `<section class="card"><h3>${esc(title)}<small>${esc(sub)}</small></h3>${mini((d, p) => {
-    const x = m[d + '-' + p]; if (!x) return '<td></td>';
-    const st = x.t ? tcol(x.t) : '';
-    return `<td class="${x.t ? kc(x.t) : 'hr'}${plan.bad.has(x.k) ? ' bad' : ''}${drawer.k === x.k ? ' sel' : ''}" style="${st}" data-k="${x.k}" tabindex="0">${x.g}-${x.c}<small>${esc(x.t && kc(x.t) !== 'fac' ? x.t.name : '담임')}</small></td>`; })}</section>`;
+  const tl = tlOf(), labels = tl.slots.map(s => s.short), cards = [];
+  const card = (title, sub, m, offSet) => `<section class="card"><h3>${esc(title)}<small>${esc(sub)}</small></h3>${mini((d, si) => {
+    const arr = m[d + '-' + si], sl = tl.slots[si];
+    if (!arr || !arr.length) return offSet && TT.isOff(offSet, d, sl) ? '<td class="blk" title="방과후·돌봄 등 사용 불가">불가</td>' : '<td></td>';
+    if (arr.length === 1) {
+      const x = arr[0], st = x.t ? tcol(x.t) : '';
+      const nm = (x.t && kc(x.t) !== 'fac' ? x.t.name : '담임') + (x.w ? '·' + (x.w === 'odd' ? '홀' : '짝') : '');
+      return `<td class="${x.t ? kc(x.t) : 'hr'}${plan.bad.has(x.k) ? ' bad' : ''}${drawer.k === x.k ? ' sel' : ''}" style="${st}" data-k="${x.k}" tabindex="0">${x.g}-${x.c}<small>${esc(nm)}</small></td>`;
+    }
+    const odd = arr.find(a => a.w === 'odd') || arr[0], even = arr.find(a => a.w === 'even') || arr[1];
+    const bad = arr.some(a => plan.bad.has(a.k)) ? ' bad' : '';
+    const st = `${odd.t ? tcolVar(odd.t, '--tc') : '--tc:var(--surface)'};${even.t ? tcolVar(even.t, '--tc2') : '--tc2:var(--surface)'}`;
+    return `<td class="split${bad}${drawer.k === odd.k ? ' sel' : ''}" style="${st}" data-k="${odd.k}" tabindex="0" title="${esc(`홀수주 ${odd.g}-${odd.c} / 짝수주 ${even.g}-${even.c}`)}">${odd.g}-${odd.c}/${even.g}-${even.c}<small>홀/짝</small></td>`;
+  }, labels, tl.staggered)}</section>`;
   for (const r of state.rooms) {
-    const m = {}, who = new Set(); let n = 0;
-    for (const [k, v] of Object.entries(plan.grid)) if (v.r === r.id) { const [g, c, d, p] = k.split('-'), t = teacher(v.t); m[d + '-' + p] = { g, c, k, t }; n++; who.add(t && kc(t) !== 'fac' ? t.name : '담임'); }
-    cards.push(card(r.name, `주 ${n}시간 사용${who.size ? ' · ' + [...who].join(', ') : ''}`, m));
+    const m = {}, who = new Set(), offSet = new Set(r.off || []); let n = 0;
+    for (const [k, v] of Object.entries(plan.grid)) {
+      const [g, c, d, p] = k.split('-').map(Number), sIdx = tl.slotOf(g, p).idx;
+      for (const pt of cellParts(v)) {
+        const wt = pt.w ? 0.5 : 1;
+        if (pt.r === r.id) {
+          const t = teacher(pt.t);
+          (m[d + '-' + sIdx] ||= []).push({ g, c, k, t, w: pt.w });
+          n += wt; who.add(t && kc(t) !== 'fac' ? t.name : '담임');
+        }
+        if (pt.co) for (const co of pt.co) if (co.r === r.id && co.r !== pt.r) {
+          const t = teacher(co.t);
+          (m[d + '-' + sIdx] ||= []).push({ g, c, k, t, w: pt.w });
+          n += wt; if (t) who.add(t.name);
+        }
+      }
+    }
+    n = Math.round(n * 10) / 10;
+    cards.push(card(r.name, `주 ${fmtH(n)}시간 사용${who.size ? ' · ' + [...who].join(', ') : ''}${offSet.size ? ` · 불가 ${offSet.size}칸` : ''}`, m, offSet));
   }
   for (const t of state.teachers) if (kc(t) === 'fac' && !room(t.room)) {
     const m = {}; let n = 0;
-    for (const [k, v] of Object.entries(plan.grid)) if (v.t === t.id) { const [g, c, d, p] = k.split('-'); m[d + '-' + p] = { g, c, k, t }; n++; }
-    cards.push(card(t.name, `주 ${n}시간 사용 · 담임`, m));
+    for (const [k, v] of Object.entries(plan.grid)) {
+      const [g, c, d, p] = k.split('-').map(Number), sIdx = tl.slotOf(g, p).idx;
+      for (const pt of cellParts(v)) if (pt.t === t.id) { (m[d + '-' + sIdx] ||= []).push({ g, c, k, t, w: pt.w }); n += pt.w ? 0.5 : 1; }
+    }
+    cards.push(card(t.name, `주 ${fmtH(Math.round(n * 10) / 10)}시간 사용 · 담임`, m, new Set(t.off || [])));
   }
   if (!cards.length) return `<div class="empty">등록된 특별실이 없습니다. <a href="#setup">설정</a>의 '특별실'에서 과학실, 체육관 같은 곳을 추가하고 '전담·강사'에서 쓸 곳을 고르세요.</div>`;
   return `<div class="bar noprint"><span class="muted">한글 파일은 A4 한 쪽에 한 곳씩 큰 표로 만듭니다.</span>${outBar('rooms')}</div><div class="pane"><div class="cards">${cards.join('')}</div>
-  <p class="note">한 특별실은 한 시간에 한 학급만 씁니다. 여러 선생님이 같은 특별실을 쓰면 서로 겹치지 않게 배치합니다.</p></div>`;
+  <p class="note">한 특별실은 한 시간에 한 학급만 씁니다. 2부제 급식이면 4교시 저·고학년 시간에 각각 한 반씩, 격주 수업이면 홀수주·짝수주에 각각 한 반씩 쓸 수 있습니다.</p></div>`;
 }
 function viewClasses() {
-  const g = classGrade;
+  const g = classGrade, mp = Math.max(1, ...state.periods[g - 1]);
+  const labels = Array.from({ length: mp }, (_, i) => String(i + 1));
   let tabs = ''; for (let i = 1; i <= G; i++) if (state.classes[i - 1]) tabs += `<button data-act="grade" data-g="${i}" aria-pressed="${i === g}">${i}학년</button>`;
   let cards = '';
-  for (let c = 1; c <= state.classes[g - 1]; c++) cards += `<section class="card"><h3>${g}학년 ${c}반</h3>${mini((d, p) => {
+  for (let c = 1; c <= state.classes[g - 1]; c++) cards += `<section class="card"><h3>${g}학년 ${c}반<small>점심 ${state.lunch[g - 1]}교시 뒤</small></h3>${mini((d, p) => {
     const x = cellInfo(g, c, d, p);
-    return x.cls === 'off' ? '<td class="off"></td>'
-      : `<td class="${x.cls}${drawer.k === x.k ? ' sel' : ''}" style="${x.style}" data-k="${x.k}" tabindex="0" title="${esc(x.title)}">${esc(x.txt)}${x.t ? `<small>${esc(kc(x.t) === 'fac' && x.r ? x.r.name : x.t.name)}</small>` : x.v?.memo ? `<small>${esc(x.v.memo)}</small>` : ''}${x.mark}</td>`;
-  })}</section>`;
+    if (x.cls === 'off') return '<td class="off"></td>';
+    let sub = '';
+    if (x.split) {
+      const oNm = x.split.o.t ? x.split.o.t.name : '', eNm = x.split.e.t ? x.split.e.t.name : '';
+      sub = oNm || eNm ? `${oNm || '담'}/${eNm || '담'}` : '홀/짝';
+    } else if (x.t) {
+      sub = kc(x.t) === 'fac' && x.r ? x.r.name : x.t.name;
+      if (x.coNames?.length) sub += '+' + x.coNames.join(',');
+    } else if (x.v?.memo) sub = x.v.memo;
+    return `<td class="${x.cls}${drawer.k === x.k ? ' sel' : ''}" style="${x.style}" data-k="${x.k}" tabindex="0" title="${esc(x.title)}">${esc(x.txt)}${sub ? `<small>${esc(sub)}</small>` : ''}${x.mark}</td>`;
+  }, labels, false)}</section>`;
   return `<div class="bar noprint"><div class="seg" role="group" aria-label="학년">${tabs}</div>${outBar('grade', EMBEDDED ? '' : `<button class="btn small" data-act="hwpx" data-v="classes">한글 파일(전 학년)</button>`).replace('한글 파일(.hwpx)', `한글 파일(${g}학년)`)}</div><div class="pane"><div class="cards">${cards}</div></div>`;
 }
 
 /* ---------- 설정 ---------- */
 const SETTABS = [['rows', '전담·강사'], ['classes', '학급·교시'], ['hours', '주당 시수'], ['rooms', '특별실'], ['save', '저장·불러오기']];
 const gradeHead = () => Array.from({ length: G }, (_, i) => `<th>${i + 1}학년</th>`).join('');
-const advOpen = new Set();   // 설정에서 '자세히'를 펼친 선생님
-const hasAdv = t => !!(t.start || t.sd || t.sp || t.dir === -1 || t.maxDay || t.days.some(x => !x));
+const advOpen = new Set(), roomOffOpen = new Set(), tOffOpen = new Set();
+const hasAdv = t => !!(t.start || t.sd || t.sp || t.dir === -1 || t.maxDay || t.days.some(x => !x) || t.week || t.block || t.pair || (t.off && t.off.length));
+function offGridHtml(kind, id, offArr) {
+  const tl = tlOf(), set = new Set(offArr || []);
+  const head = `<tr><th title="요일이나 교시를 누르면 한 줄 전체를 켜고 끕니다">불가</th>${DAYS.map((dn, d) => `<th data-act="offDay" data-k="${kind}" data-id="${id}" data-d="${d}" title="${dn}요일 전체 토글">${dn}</th>`).join('')}</tr>`;
+  const body = tl.slots.map(sl => `<tr><th data-act="offSlot" data-k="${kind}" data-id="${id}" data-s="${sl.id}" title="${esc(sl.label)} 전체 토글">${esc(sl.short)}</th>${DAYS.map((_, d) => {
+    const k = `${d}-${sl.id}`, on = set.has(k) || (!!sl.split && set.has(`${d}-${sl.p}`));
+    return `<td><button type="button" data-act="offCell" data-k="${kind}" data-id="${id}" data-o="${k}" aria-pressed="${on}">${on ? '불가' : ''}</button></td>`;
+  }).join('')}</tr>`).join('');
+  return `<div class="offbox"><table class="offgrid"><thead>${head}</thead><tbody>${body}</tbody></table><span class="muted">칸을 누르면 불가 시간을 켜고 끕니다. 요일·교시 제목을 누르면 한 줄 전체가 바뀝니다.</span></div>`;
+}
 function setRows() {
   const pick = (id, f, t, cur, list, label) => `<select id="${id}_${t.id}" data-f="${f}" data-t="${t.id}" aria-label="${label}"><option value="0">자동</option>${list.map((x, i) => `<option value="${i + 1}" ${cur === i + 1 ? 'selected' : ''}>${x}</option>`).join('')}</select>`;
-  const pers = Array.from({ length: P }, (_, i) => i + 1 + '교시');
+  const mp = TT.maxP(state), pers = Array.from({ length: mp }, (_, i) => i + 1 + '교시');
+  const pairNames = [...new Set(state.teachers.filter(x => kc(x) !== 'fac' && !x.pair).map(x => x.name.trim()).filter(Boolean))];
   const tch = state.teachers.map(t => {
-    const r = plan.rows[t.id], want = tHours(t), short = r && r.placed < want, open = advOpen.has(t.id);
+    const r = plan.rows[t.id], want = tHours(t), short = r && r.placed + 1e-6 < want, open = advOpen.has(t.id), offOn = tOffOpen.has(t.id);
+    const tags = [t.week ? (t.week === 'odd' ? '홀수주' : '짝수주') : '', t.pair ? '합동' : '', t.block === 1 ? '연강' : t.block === -1 ? '1시간씩' : '', t.off?.length ? `불가${t.off.length}` : ''].filter(Boolean);
     return `<tr>
     <td><span class="sw ${kc(t)}" data-o="sw_${t.id}" style="${tcol(t)};vertical-align:middle"></span>
       <input class="nm" type="text" id="tn_${t.id}" data-f="tname" data-t="${t.id}" value="${esc(t.name)}" aria-label="이름"></td>
     <td><select id="tk_${t.id}" data-f="tkind" data-t="${t.id}" aria-label="구분"><option value="jd" ${kc(t) === 'jd' ? 'selected' : ''}>전담</option><option value="co" ${kc(t) === 'co' ? 'selected' : ''}>협력강사(담임 임장)</option><option value="fac" ${kc(t) === 'fac' ? 'selected' : ''}>담임 수업(특별실)</option></select></td>
     <td><select id="tsj_${t.id}" data-f="tsubj" data-t="${t.id}" aria-label="과목">${subj(t.subj) ? '' : '<option value="" selected>과목 선택</option>'}${state.subjects.map(s => `<option value="${s.id}" ${s.id === t.subj ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></td>
     <td><input class="gr" type="text" inputmode="numeric" id="tg_${t.id}" data-f="tgrades" data-t="${t.id}" value="${t.grades.join('')}" placeholder="34" aria-label="담당 학년"></td>
-    <td><input class="n" type="number" min="0" max="6" id="th_${t.id}" data-f="th" data-t="${t.id}" value="${t.h}" aria-label="학급당 주 시수"></td>
+    <td><input class="n" type="number" min="0" max="${MAXP}" id="th_${t.id}" data-f="th" data-t="${t.id}" value="${t.h}" aria-label="학급당 주 시수">${tags.map(x => `<span class="wktag">${esc(x)}</span>`).join('')}</td>
     <td><input class="cs" type="text" id="tc_${t.id}" data-f="tcls" data-t="${t.id}" value="${esc(t.cls)}" placeholder="전체" aria-label="담당 반"></td>
     <td><select id="tr_${t.id}" data-f="troom" data-t="${t.id}" aria-label="특별실"><option value="">없음</option>${state.rooms.map(x => `<option value="${x.id}" ${x.id === t.room ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></td>
-    <td data-o="tsum_${t.id}" class="${short || r?.forced ? 'neg' : ''}">${short ? r.placed + '/' : ''}${want}${r?.forced ? ` <small>겹침 ${r.forced}</small>` : ''}</td>
-    <td><button class="btn small" data-act="adv" data-t="${t.id}" aria-expanded="${open}" title="시작 반·요일·교시, 순서, 하루 최대, 수업 요일">${open ? '접기' : '자세히'}${!open && hasAdv(t) ? ' •' : ''}</button></td>
+    <td data-o="tsum_${t.id}" class="${short || r?.forced ? 'neg' : ''}">${short ? fmtH(r.placed) + '/' : ''}${fmtH(want)}${r?.forced ? ` <small>겹침 ${fmtH(r.forced)}</small>` : ''}</td>
+    <td><button class="btn small" data-act="adv" data-t="${t.id}" aria-expanded="${open}" title="격주, 합동(원어민), 연속 수업, 불가 시간, 시작 반·요일·교시">${open ? '접기' : '자세히'}${!open && hasAdv(t) ? ' •' : ''}</button></td>
     <td><button class="btn x" data-act="delT" data-t="${t.id}" aria-label="${esc(t.name)} 삭제">×</button></td></tr>`
     + (open ? `<tr class="adv"><td colspan="10"><div class="advbox">
+      <label>주기<select class="wk" id="tw_${t.id}" data-f="tweek" data-t="${t.id}"><option value="" ${!t.week ? 'selected' : ''}>매주</option><option value="odd" ${t.week === 'odd' ? 'selected' : ''}>홀수주(0.5)</option><option value="even" ${t.week === 'even' ? 'selected' : ''}>짝수주(0.5)</option></select></label>
+      <label>연속 수업<select id="tb_${t.id}" data-f="tblock" data-t="${t.id}"><option value="0" ${!t.block ? 'selected' : ''}>과목 설정 따름</option><option value="1" ${t.block === 1 ? 'selected' : ''}>2시간 연속</option><option value="-1" ${t.block === -1 ? 'selected' : ''}>1시간씩</option></select></label>
+      ${kc(t) !== 'fac' ? `<label>함께 수업(코티칭)<select id="tp_${t.id}" data-f="tpair" data-t="${t.id}"><option value="" ${!t.pair ? 'selected' : ''}>단독(담임과 함께)</option><option value="@subj" ${t.pair === '@subj' ? 'selected' : ''}>같은 과목 전담과 함께</option>${pairNames.filter(n => n !== t.name.trim()).map(n => `<option value="${esc(n)}" ${t.pair === n ? 'selected' : ''}>${esc(n)} 수업과 함께</option>`).join('')}</select></label>` : ''}
       <label>시작 반<input class="n" type="number" min="0" max="20" id="ts_${t.id}" data-f="tstart" data-t="${t.id}" value="${t.start || ''}" placeholder="자동"></label>
       <label>시작 요일${pick('tsd', 'tsd', t, t.sd, DAYS, '시작 요일')}</label>
       <label>시작 교시${pick('tsp', 'tsp', t, t.sp, pers, '시작 교시')}</label>
       <label>순서<select id="td_${t.id}" data-f="tdir" data-t="${t.id}"><option value="1" ${t.dir === 1 ? 'selected' : ''}>1반 → 끝 반</option><option value="-1" ${t.dir === -1 ? 'selected' : ''}>끝 반 → 1반</option></select></label>
-      <label>하루 최대<input class="n" type="number" min="0" max="${P}" id="tm_${t.id}" data-f="tmax" data-t="${t.id}" value="${t.maxDay || ''}" placeholder="자동"></label>
+      <label>하루 최대<input class="n" type="number" min="0" max="${MAXP}" id="tm_${t.id}" data-f="tmax" data-t="${t.id}" value="${t.maxDay || ''}" placeholder="자동"></label>
       <span class="advdays">수업 요일<span class="days">${DAYS.map((d, di) => `<label><input type="checkbox" id="ty_${t.id}_${di}" data-f="tday" data-t="${t.id}" data-d="${di}" ${t.days[di] ? 'checked' : ''}>${d}</label>`).join('')}</span></span>
-      <span class="muted">반 차례대로 이어진 비율 <b data-o="tseq_${t.id}">${seqPct(r) || '-'}</b></span></div></td></tr>` : '');
+      <button class="btn small" data-act="tOff" data-t="${t.id}" aria-expanded="${offOn}">불가 시간${t.off?.length ? ` (${t.off.length})` : ''}</button>
+      <span class="muted">반 차례대로 이어진 비율 <b data-o="tseq_${t.id}">${seqPct(r) || '-'}</b></span></div>${offOn ? `<div style="margin-top:.5rem">${offGridHtml('t', t.id, t.off)}</div>` : ''}</td></tr>` : '');
   }).join('');
-  return `<div class="bar noprint"><input type="text" id="quick" placeholder="빠른 추가: 영어 34 2  (과목 · 학년 · 학급당 주 시수)" aria-label="빠른 추가"><button class="btn primary" data-act="quick">추가</button>
+  return `<div class="bar noprint"><input type="text" id="quick" placeholder="빠른 추가: 영어 34 2 / 보건 5 0.5 / 원어민 영어 56 1 합동" aria-label="빠른 추가"><button class="btn primary" data-act="quick">추가</button>
       <span class="msg${quickOk ? ' ok' : ''}" data-o="quickMsg">${esc(quickMsg)}</span><span class="sp"></span>
       <label class="check" title="켜 두면 이미 놓인 수업은 움직이지 않고 새로 필요한 수업만 빈 곳에 들어갑니다"><input type="checkbox" id="hold" data-f="hold" ${state.hold ? 'checked' : ''}>지금 시간표는 그대로 두고 빈 곳에만 넣기</label>
       <button class="btn" data-act="addT">직접 추가</button></div>
     <div class="pane tbl"><table class="grid rows">
       <thead><tr><th>이름</th><th>구분</th><th>과목</th><th>학년</th><th>학급당<br>주 시수</th><th>담당 반</th><th>특별실</th><th>주 합계</th><th></th><th></th></tr></thead><tbody>${tch}</tbody></table>
-    <p class="note">빠른 추가 칸에 "영어 34 2"처럼 적고 Enter를 누르면 3·4학년 영어를 학급마다 주 2시간 맡는 선생님이 추가됩니다. 이름을 앞에 붙여 "김영어 영어 34 2"로 적어도 됩니다. 한 반만 시수를 지원받으면 "도덕 3-4 1"(3학년 4반만 주 1시간)처럼 적습니다.
-      담당 반을 비워 두면 그 학년 전체를 맡고, "1-3"이나 "1,2,5"처럼 적으면 그 반만 맡습니다. 이름이 같으면 한 사람으로 보고 시간이 겹치지 않게 합니다.</p>
-    <p class="note">"자세히"에서는 시작 반·요일·교시, 순서(54321), 하루 최대, 수업 요일을 정합니다. 대부분은 자동으로 두면 됩니다. 자동이 아닌 값이 있으면 버튼에 점(•)이 붙습니다.
-      "지금 시간표는 그대로 두고 빈 곳에만 넣기"를 켜면 선생님을 추가하거나 시수를 바꿔도 이미 놓인 수업은 움직이지 않습니다.</p></div>`;
+    <p class="note">빠른 추가 예: "영어 34 2", "도덕 3-4 1"(3학년 4반만), "보건 5 0.5"(격주 홀수주), "도덕 5 0.5 짝수주", "원어민 영어 56 1 합동"(영어 전담과 동시 입실), "뮤지컬 음악 6 2 연강 협력".
+      담당 반을 비워 두면 전체 반, "1-3"이나 "1,2,5"는 해당 반만 맡습니다. 이름이 같으면 한 사람으로 묶어 겹치지 않게 합니다.</p>
+    <p class="note">"자세히"에서는 격주(홀/짝수주), 줄별 2시간 연속, 동시 코티칭(원어민 등), 수업 불가 시간, 시작 반·요일·교시, 하루 최대를 정합니다.</p></div>`;
 }
 function setClasses() {
+  const tl = tlOf(), lunDiff = new Set(state.classes.map((n, g) => n > 0 ? state.lunch[g] : null).filter(Boolean)).size > 1;
   const rows = state.classes.map((n, g) => `<tr><th>${g + 1}학년</th>
     <td><input class="n" type="number" min="0" max="20" id="cls${g}" data-f="classes" data-g="${g}" value="${n}" aria-label="${g + 1}학년 학급 수"></td>
-    ${DAYS.map((d, di) => `<td${di ? '' : ' class="d0"'}><input class="n" type="number" min="0" max="${P}" id="per${g}_${di}" data-f="periods" data-g="${g}" data-d="${di}" value="${state.periods[g][di]}" aria-label="${g + 1}학년 ${d}요일 교시 수"></td>`).join('')}
-    <td class="d0"><input class="n" type="number" min="1" max="${P}" id="lun${g}" data-f="lunch" data-g="${g}" value="${state.lunch[g]}" aria-label="${g + 1}학년 점심"></td>
+    ${DAYS.map((d, di) => `<td${di ? '' : ' class="d0"'}><input class="n" type="number" min="0" max="${MAXP}" id="per${g}_${di}" data-f="periods" data-g="${g}" data-d="${di}" value="${state.periods[g][di]}" aria-label="${g + 1}학년 ${d}요일 교시 수"></td>`).join('')}
+    <td class="d0"><input class="n" type="number" min="1" max="${MAXP}" id="lun${g}" data-f="lunch" data-g="${g}" value="${state.lunch[g]}" aria-label="${g + 1}학년 점심"></td>
     <td data-o="slots${g}">${slots(g + 1)}</td></tr>`).join('');
   return `<div class="pane pad"><table class="grid cls">
     <thead><tr><th></th><th>학급 수</th>${DAYS.map((d, di) => `<th${di ? '' : ' class="d0"'}>${d}</th>`).join('')}<th class="d0">점심<br><small>몇 교시 뒤</small></th><th>주 합계</th></tr></thead><tbody>${rows}</tbody></table>
-    <p class="note">요일 칸에는 그 학년이 그날 몇 교시까지 하는지 적습니다. 2시간 연속 수업은 점심을 사이에 두지 않게 놓습니다.</p></div>`;
+    <div class="stagger-bar">
+      <label class="check"><input type="checkbox" id="staggerLunch" data-f="staggerLunch" ${state.staggerLunch ? 'checked' : ''}>2부제 급식 시차 적용 (학년별 점심 교시가 다를 때 교시 시각 분리)</label>
+      <small data-o="staggerInfo">${state.staggerLunch
+        ? (tl.staggered ? `적용 중: ${tl.slots.filter(s => s.split).map(s => s.label).join(' / ')} — 특별실은 두 시간 모두 사용 가능하며, 전담 교사는 점심시간이 자동으로 보장됩니다.`
+          : '지금은 모든 학년의 점심 위치가 같습니다. 예: 1~3학년을 3교시 뒤, 4~6학년을 4교시 뒤로 다르게 적으면 4교시가 저·고학년으로 나뉩니다.')
+        : (lunDiff ? '점심 교시가 학년마다 다릅니다. 2부제 급식 학교라면 위 항목을 켜서 4교시 저·고 시차를 반영하세요.'
+          : '1~3학년은 3교시 뒤 점심, 4~6학년은 4교시 뒤 점심처럼 시차 급식을 운영하는 학교에서 켭니다.')}</small>
+    </div>
+    <p class="note">요일 칸에는 그 학년이 그날 몇 교시까지 하는지 적습니다(최대 7교시 지원). 2시간 연속 수업은 점심을 사이에 두지 않게 놓습니다.</p></div>`;
 }
 function setHours() {
   const hrs = state.subjects.map(s => `<tr>
@@ -316,23 +464,31 @@ function setHours() {
     ${Array.from({ length: G }, (_, gi) => {
       const b = state.hours[s.id][gi], dl = state.delta[s.id][gi];
       return `<td>${deltaMode
-        ? `<input class="dl" type="number" min="-9" max="9" id="dl_${s.id}_${gi}" data-f="delta" data-s="${s.id}" data-g="${gi}" value="${dl}" aria-label="증감">`
-        : `<input class="n" type="number" min="0" max="12" id="h_${s.id}_${gi}" data-f="hours" data-s="${s.id}" data-g="${gi}" value="${b}" title="연 ${b * 34}시간(34주 기준)">`}
-        <span class="eff" data-o="eff_${s.id}_${gi}">${dl ? (deltaMode ? b : '') + (dl > 0 ? '+' : '') + dl : ''}</span></td>`; }).join('')}
+        ? `<input class="dl" type="number" step="0.5" min="-9" max="9" id="dl_${s.id}_${gi}" data-f="delta" data-s="${s.id}" data-g="${gi}" value="${dl}" aria-label="증감">`
+        : `<input class="n" type="number" step="0.5" min="0" max="12" id="h_${s.id}_${gi}" data-f="hours" data-s="${s.id}" data-g="${gi}" value="${b}" title="주당 시간표 기준 · 연 38주 약 ${Math.round(b * 38)}시간 (34주 환산 ${Math.round(b * 34)}시간)">`}
+        <span class="eff" data-o="eff_${s.id}_${gi}">${dl ? (deltaMode ? fmtH(b) : '') + (dl > 0 ? '+' : '') + fmtH(dl) : ''}</span></td>`; }).join('')}
     <td><input type="checkbox" id="sb_${s.id}" data-f="sblock" data-s="${s.id}" ${s.block ? 'checked' : ''} aria-label="2시간 연속"></td>
     <td><button class="btn x" data-act="delSubj" data-s="${s.id}" aria-label="${esc(s.name)} 삭제">×</button></td></tr>`).join('');
-  const sum = Array.from({ length: G }, (_, gi) => state.subjects.reduce((a, s) => a + eff(s.id, gi + 1), 0));
+  const sum = Array.from({ length: G }, (_, gi) => Math.round(state.subjects.reduce((a, s) => a + eff(s.id, gi + 1), 0) * 2) / 2);
   return `<div class="bar noprint"><div class="seg" role="group" aria-label="적을 값"><button data-act="dmode" data-v="0" aria-pressed="${!deltaMode}">기준 시수</button><button data-act="dmode" data-v="1" aria-pressed="${deltaMode}">증감</button></div>
-      <span class="muted">${deltaMode ? '기준에서 늘리거나 줄일 시간을 +1, -1처럼 적습니다. 기준 값은 그대로 남습니다.' : '학급당 주당 시간입니다. 파란 숫자는 적용 중인 증감입니다.'}</span>
+      <span class="muted">${deltaMode ? '기준에서 늘리거나 줄일 시간을 +1, -0.5처럼 적습니다. 기준 값은 그대로 남습니다.' : '실제 1주 시간표에 들어가는 학급당 시수입니다(0.5시간 격주 가능).'}</span>
       <span class="sp"></span><button class="btn" data-act="addSubj">과목 추가</button></div>
     <div class="pane tbl"><table class="grid"><thead><tr><th>과목 · 줄임말</th>${gradeHead()}<th>2시간 연속</th><th></th></tr></thead><tbody>${hrs}</tbody>
-    <tfoot><tr><td>편성 합계</td>${sum.map((n, i) => `<td data-o="sum${i}">${n}</td>`).join('')}<td></td><td></td></tr>
-      <tr><td>남는 칸</td>${sum.map((n, i) => `<td data-o="spare${i}" class="${slots(i + 1) - n < 0 ? 'neg' : ''}">${slots(i + 1) - n}</td>`).join('')}<td></td><td></td></tr></tfoot></table></div>`;
+    <tfoot><tr><td>편성 합계</td>${sum.map((n, i) => `<td data-o="sum${i}">${fmtH(n)}</td>`).join('')}<td></td><td></td></tr>
+      <tr><td>남는 칸</td>${sum.map((n, i) => `<td data-o="spare${i}" class="${slots(i + 1) - n < 0 ? 'neg' : ''}">${fmtH(Math.round((slots(i + 1) - n) * 2) / 2)}</td>`).join('')}<td></td><td></td></tr></tfoot></table>
+    <p class="note">여기는 실제 1주 시간표의 칸 수(보통 1~2학년 23, 3~4학년 26, 5~6학년 29시간 · 연 190일/38주 기준)에 맞춰 적습니다. 보건(연 17시간)·음악·도덕처럼 격주나 학기 교차로 운영하는 과목은 0.5시간으로 입력할 수 있습니다.</p></div>`;
 }
 function setRooms() {
-  const rms = state.rooms.map(r => `<span><input class="nm" type="text" id="rn_${r.id}" data-f="rname" data-r="${r.id}" value="${esc(r.name)}" aria-label="특별실 이름"><button class="btn x" data-act="delRoom" data-r="${r.id}" aria-label="${esc(r.name)} 삭제">×</button></span>`).join('');
-  return `<div class="pane pad"><div class="rooms">${rms}<button class="btn" data-act="addRoom">특별실 추가</button></div>
-    <p class="note">과학실, 체육관, 영어실처럼 한 시간에 한 학급만 쓸 수 있는 곳을 적습니다. '전담·강사'에서 쓸 곳을 고르면 특별실별 시간표가 만들어집니다. 한 곳을 여러 선생님이 함께 써도 됩니다.</p></div>`;
+  const rms = state.rooms.map(r => {
+    const open = roomOffOpen.has(r.id), cnt = r.off?.length || 0;
+    return `<div class="room-item"><div class="room-head">
+      <input class="nm" type="text" id="rn_${r.id}" data-f="rname" data-r="${r.id}" value="${esc(r.name)}" aria-label="특별실 이름">
+      <button class="btn small" data-act="rOff" data-r="${r.id}" aria-expanded="${open}">사용 불가 시간${cnt ? ` (${cnt}칸)` : ''}</button>
+      <button class="btn x" data-act="delRoom" data-r="${r.id}" aria-label="${esc(r.name)} 삭제">×</button>
+    </div>${open ? offGridHtml('r', r.id, r.off) : ''}</div>`;
+  }).join('');
+  return `<div class="pane pad"><div class="room-list">${rms}<div><button class="btn" data-act="addRoom">특별실 추가</button></div></div>
+    <p class="note">과학실, 체육관, 컴퓨터실처럼 한 시간에 한 학급만 쓸 수 있는 곳을 적습니다. 방과후학교나 돌봄교실이 쓰는 시간은 '사용 불가 시간'에서 막아 두면 그 시간을 피해 배치합니다.</p></div>`;
 }
 function setSave() {
   const nfix = Object.keys(state.fixed).length, nprot = Object.keys(state.protect).length;
@@ -547,11 +703,28 @@ function commitMove() {
 }
 
 /* ---------- 경고 강조·해결 ---------- */
-const sameRes = (a, b) => { const x = teacher(a.t), y = teacher(b.t); return (x && y && kc(x) !== 'fac' && kc(y) !== 'fac' && x.name.trim() === y.name.trim()) || (a.r && a.r === b.r); };
+const sameRes = (a, b) => {
+  const pa = cellParts(a), pb = cellParts(b);
+  for (const x of pa) for (const y of pb) {
+    const tx = teacher(x.t), ty = teacher(y.t);
+    if (tx && ty && kc(tx) !== 'fac' && kc(ty) !== 'fac' && tx.name.trim() === ty.name.trim()) return true;
+    if (x.r && x.r === y.r) return true;
+    for (const cx of x.co || []) for (const cy of y.co || []) {
+      const ctx = teacher(cx.t), cty = teacher(cy.t);
+      if (ctx && cty && ctx.name.trim() === cty.name.trim()) return true;
+    }
+  }
+  return false;
+};
 // 빨간 테두리 칸이 왜 그런지
 function badWhy(k) {
+  const [g, , d, p] = k.split('-').map(Number), tl = tlOf(), sIdx = tl.slotOf(g, p).idx;
   const v = plan.grid[k] || {}, t = teacher(v.t), r = room(v.r);
-  const others = Object.keys(plan.grid).filter(k2 => k2 !== k && timeOf(k2) === timeOf(k) && plan.bad.has(k2) && sameRes(plan.grid[k2], v)).map(classOf);
+  const others = Object.keys(plan.grid).filter(k2 => {
+    if (k2 === k || !plan.bad.has(k2)) return false;
+    const [g2, , d2, p2] = k2.split('-').map(Number), s2 = tl.slotOf(g2, p2).idx;
+    return d2 === d && (s2 === sIdx || tl.pairOf[sIdx] === s2) && sameRes(plan.grid[k2], v);
+  }).map(classOf);
   const who = t && kc(t) !== 'fac' ? t.name : r ? r.name : '같은 선생님';
   let txt = `${cellName(k)}: ${who} 수업이 ${others.length ? others.join(', ') + '반' : '다른 반'} 수업과 같은 시간이라 겹칩니다.`;
   if (v.f) txt += ' 맡은 시간이 수업할 수 있는 칸보다 많아 겹치게 넣었습니다.';
@@ -566,7 +739,7 @@ function showNote(i) {
     const k = td.dataset.k, v = plan.grid[k];
     td.classList.remove('dim', 'dim2', 'hl', 'hl2');
     if (keys.has(k)) { td.classList.add('hl2'); first ||= td; }
-    else if (v && tids.has(v.t)) td.classList.add('hl');
+    else if (v && cellParts(v).some(pt => tids.has(pt.t) || (pt.co || []).some(c => tids.has(c.t)))) td.classList.add('hl');
     else if (keys.size || tids.size) td.classList.add('dim');
   }
   first?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -826,7 +999,16 @@ function altPlan(a) {
   return altCache[a.id] = { data: a.data, st, pl: st ? TT.generate(st) : null };
 }
 // 칸에 적힌 내용(과목·선생님 이름)으로 비교한다. 줄 번호가 달라도 같은 수업이면 같다고 본다.
-const cellLabel = (st, v) => { if (!v || !v.s) return v?.memo ? '(' + v.memo + ')' : ''; const sj = st.subjects.find(x => x.id === v.s), t = v.t && st.teachers.find(x => x.id === v.t); return (sj ? sj.name : '') + (t ? '(' + t.name.trim() + ')' : ''); };
+const cellLabel = (st, v) => {
+  if (!v) return '';
+  const one = e => {
+    if (!e || !e.s) return e?.memo ? '(' + e.memo + ')' : '';
+    const sj = st.subjects.find(x => x.id === e.s), t = e.t && st.teachers.find(x => x.id === e.t);
+    const cos = (e.co || []).map(c => st.teachers.find(x => x.id === c.t)?.name.trim()).filter(Boolean);
+    return (sj ? sj.name : '') + (t ? '(' + t.name.trim() + (cos.length ? '+' + cos.join(',') : '') + ')' : '');
+  };
+  return v.split ? `홀:${one(v.odd)}/짝:${one(v.even)}` : one(v);
+};
 function diffKeys(s1, p1, s2, p2) {
   const out = [];
   for (const k of new Set([...Object.keys(p1.grid), ...Object.keys(p2.grid)])) if (cellLabel(s1, p1.grid[k]) !== cellLabel(s2, p2.grid[k])) out.push(k);
@@ -999,22 +1181,23 @@ function wizShow() {
   let body;
   if (i === 0) body = `<h2>학년별 학급 수</h2><p>학년마다 반이 몇 개인지 적어 주세요. 없는 학년은 0으로 둡니다.</p>
     <div class="wz-cls">${d.classes.map((n, g) => `<label>${g + 1}학년<input class="wz-n" type="number" min="0" max="20" data-w="cls" data-g="${g}" value="${n}"></label>`).join('')}</div>`;
-  else if (i === 1) body = `<h2>요일별 교시 수</h2><p>학년마다 요일별로 몇 교시까지 하는지 적고, 점심이 몇 교시 뒤인지 정해 주세요. 학교 기본값으로 채워 두었습니다.</p>
+  else if (i === 1) body = `<h2>요일별 교시 수</h2><p>학년마다 요일별로 몇 교시까지 하는지 적고, 점심이 몇 교시 뒤인지 정해 주세요(최대 7교시). 학교 기본값으로 채워 두었습니다.</p>
     <table class="wz-per"><thead><tr><th></th>${DAYS.map(dn => `<th>${dn}</th>`).join('')}<th>점심<br><small>몇 교시 뒤</small></th><th>주 합계</th></tr></thead><tbody>
-    ${d.periods.map((r, g) => `<tr><td>${g + 1}학년</td>${r.map((v, di) => `<td><input type="number" min="0" max="${P}" data-w="per" data-g="${g}" data-d="${di}" value="${v}" aria-label="${g + 1}학년 ${DAYS[di]}요일"></td>`).join('')}
-      <td><input type="number" min="1" max="${P}" data-w="lun" data-g="${g}" value="${d.lunch[g]}" aria-label="${g + 1}학년 점심"></td><td class="wz-tot" data-tot="${g}">${r.reduce((a, b) => a + b, 0)}</td></tr>`).join('')}</tbody></table>`;
-  else if (i === 2) body = `<h2>전담 선생님과 강사</h2><p>과목, 학년, 학급당 주 시간을 한 줄로 적고 Enter를 누르세요. 한 반만 지원받는 시간은 "도덕 3-4 1"처럼 반을 적습니다. 다 적었으면 빈칸에서 Enter를 누르면 다음으로 넘어갑니다.</p>
-    <div class="wz-add"><input type="text" id="wzQ" placeholder="예: 영어 34 2" aria-label="전담 추가"><button class="btn primary" data-w="add">추가</button></div>
+    ${d.periods.map((r, g) => `<tr><td>${g + 1}학년</td>${r.map((v, di) => `<td><input type="number" min="0" max="${MAXP}" data-w="per" data-g="${g}" data-d="${di}" value="${v}" aria-label="${g + 1}학년 ${DAYS[di]}요일"></td>`).join('')}
+      <td><input type="number" min="1" max="${MAXP}" data-w="lun" data-g="${g}" value="${d.lunch[g]}" aria-label="${g + 1}학년 점심"></td><td class="wz-tot" data-tot="${g}">${r.reduce((a, b) => a + b, 0)}</td></tr>`).join('')}</tbody></table>
+    <div class="stagger-bar"><label class="check"><input type="checkbox" data-w="stagger" ${d.staggerLunch ? 'checked' : ''}>2부제 급식 시차 적용 (예: 1~3학년 3교시 뒤 점심, 4~6학년 4교시 뒤 점심)</label></div>`;
+  else if (i === 2) body = `<h2>전담 선생님과 강사</h2><p>과목, 학년, 학급당 주 시간을 한 줄로 적고 Enter를 누르세요. 격주(0.5시간)나 원어민 동시 수업(합동)도 바로 적을 수 있습니다. 다 적었으면 빈칸에서 Enter를 누르세요.</p>
+    <div class="wz-add"><input type="text" id="wzQ" placeholder="예: 영어 34 2 / 보건 5 0.5 / 원어민 영어 56 1 합동" aria-label="전담 추가"><button class="btn primary" data-w="add">추가</button></div>
     <p class="wz-msg${W.ok ? ' ok' : ''}" role="status">${esc(W.msg)}</p>
-    <ul class="wz-list">${d.teachers.map(t => W.edit === t.id ? wizEditRow(d, t) : `<li class="wz-item" data-w="edit" data-t="${t.id}" tabindex="0" title="눌러서 고치기"><span class="sw ${kc(t)}" style="${tcol(t)}"></span><b>${esc(t.name)}</b>${esc(wzSubj(d, t.subj))} · ${t.grades.join('·')}학년 · 학급당 주 ${t.h}시간${t.cls ? ' · ' + esc(t.cls) + '반' : ''}${kc(t) === 'co' ? ' · 협력강사' : kc(t) === 'fac' ? ' · 담임 수업(특별실)' : ''}<span class="wz-hint">고치기</span><button class="btn x" data-w="del" data-t="${t.id}" aria-label="${esc(t.name)} 빼기">×</button></li>`).join('') || '<li class="muted">아직 없습니다. 위 칸에 적거나 아래 예시를 눌러 보세요.</li>'}</ul>
-    <div class="wz-ex">예시 넣기 ${['영어 34 2', '영어 5 3', '영어 6 3', '과학 34 3', '과학 5 3', '과학 6 3', '체육 34 1 협력', '도덕 3-4 1'].map(x => `<button data-w="ex" data-v="${x}">${x}</button>`).join('')}</div>`;
+    <ul class="wz-list">${d.teachers.map(t => W.edit === t.id ? wizEditRow(d, t) : `<li class="wz-item" data-w="edit" data-t="${t.id}" tabindex="0" title="눌러서 고치기"><span class="sw ${kc(t)}" style="${tcol(t)}"></span><b>${esc(t.name)}</b>${esc(wzSubj(d, t.subj))} · ${t.grades.join('·')}학년 · 학급당 주 ${t.h}시간${t.week ? ' · ' + wLabel(t.week) : ''}${t.cls ? ' · ' + esc(t.cls) + '반' : ''}${t.pair ? ' · 합동' : ''}${t.block === 1 ? ' · 연강' : ''}${kc(t) === 'co' ? ' · 협력강사' : kc(t) === 'fac' ? ' · 담임 수업(특별실)' : ''}<span class="wz-hint">고치기</span><button class="btn x" data-w="del" data-t="${t.id}" aria-label="${esc(t.name)} 빼기">×</button></li>`).join('') || '<li class="muted">아직 없습니다. 위 칸에 적거나 아래 예시를 눌러 보세요.</li>'}</ul>
+    <div class="wz-ex">예시 넣기 ${['영어 34 2', '영어 5 3', '영어 6 3', '과학 5 3', '과학 6 3', '체육 34 1 협력', '보건 5 0.5', '도덕 5 0.5 짝수주', '원어민 영어 56 1 합동'].map(x => `<button data-w="ex" data-v="${x}">${x}</button>`).join('')}</div>`;
   else {
     const p = TT.generate(d), rows = Object.values(p.rows);
-    const want = rows.reduce((a, r) => a + r.want, 0), lack = rows.reduce((a, r) => a + Math.max(0, r.want - r.placed) + (r.forced || 0), 0);
+    const want = Math.round(rows.reduce((a, r) => a + r.want, 0) * 10) / 10, lack = Math.round(rows.reduce((a, r) => a + Math.max(0, r.want - r.placed) + (r.forced || 0), 0) * 10) / 10;
     body = `<h2>이대로 시작할까요?</h2><p>"시작하기"를 누르면 바로 자동 배치합니다. 주당 시수와 특별실은 지금 값 그대로 쓰며, 설정 탭에서 언제든 바꿀 수 있습니다.</p>
-      <div class="wz-sum"><div>학급<b>${d.classes.reduce((a, n) => a + n, 0)}개</b></div><div>전담·강사<b>${d.teachers.length}개</b></div><div>넣을 수업<b>주 ${want}시간</b></div></div>
+      <div class="wz-sum"><div>학급<b>${d.classes.reduce((a, n) => a + n, 0)}개</b></div><div>전담·강사<b>${d.teachers.length}개</b></div><div>넣을 수업<b>주 ${fmtH(want)}시간</b></div></div>
       ${!d.teachers.length ? '<p class="wz-msg">전담 선생님이 없으면 담임 수업만 채워집니다. 나중에 설정 탭에서 추가해도 됩니다.</p>'
-        : lack ? `<p class="wz-msg">자리가 모자라 다른 반 수업과 겹치게 들어가는 수업이 있습니다: ${esc(d.teachers.filter(t => p.rows[t.id] && (p.rows[t.id].placed < p.rows[t.id].want || p.rows[t.id].forced)).map(t => `${t.name}(주 ${p.rows[t.id].want}시간 중 ${p.rows[t.id].want - p.rows[t.id].placed + (p.rows[t.id].forced || 0)}시간)`).join(', '))}.
+        : lack > 0 ? `<p class="wz-msg">자리가 모자라 다른 반 수업과 겹치게 들어가는 수업이 있습니다: ${esc(d.teachers.filter(t => p.rows[t.id] && (p.rows[t.id].placed + 1e-6 < p.rows[t.id].want || p.rows[t.id].forced)).map(t => `${t.name}(주 ${fmtH(p.rows[t.id].want)}시간 중 ${fmtH(Math.max(0, p.rows[t.id].want - p.rows[t.id].placed) + (p.rows[t.id].forced || 0))}시간)`).join(', '))}.
             한 사람이 같은 시간에 두 반을 가르칠 수 없어 넘는 시간은 겹치게 넣고, 표에서 빨간 테두리로 보여 줍니다.</p>` : '<p class="wz-msg ok">모든 수업이 자리에 들어갑니다.</p>'}`;
   }
   wz.innerHTML = `<div class="g-in"><ol class="wz-steps">${WSTEPS.map((s, j) => `<li class="${j < i ? 'done' : ''}"${j === i ? ' aria-current="step"' : ''}>${j + 1}. ${s}</li>`).join('')}</ol>
@@ -1029,7 +1212,8 @@ function wizEditRow(d, t) {
     <label>구분<select data-e="kind">${opt('jd', '전담', kc(t))}${opt('co', '협력강사', kc(t))}${opt('fac', '담임 수업(특별실)', kc(t))}</select></label>
     <label>과목<select data-e="subj">${d.subjects.map(s => opt(s.id, s.name, t.subj)).join('')}</select></label>
     <label>학년<input type="text" class="gr" inputmode="numeric" data-e="grades" value="${t.grades.join('')}" placeholder="34"></label>
-    <label>학급당 주<input type="number" class="n" min="0" max="6" data-e="h" value="${t.h}"></label>
+    <label>학급당 주<input type="number" class="n" min="0" max="${MAXP}" data-e="h" value="${t.h}"></label>
+    <label>주기<select data-e="week">${opt('', '매주', t.week || '')}${opt('odd', '홀수주', t.week || '')}${opt('even', '짝수주', t.week || '')}</select></label>
     <label>담당 반<input type="text" class="cs" data-e="cls" value="${esc(t.cls)}" placeholder="전체"></label>
     <span class="wz-eb"><button class="btn small primary" data-w="save">저장</button><button class="btn small" data-w="unedit">취소</button></span></li>`;
 }
@@ -1041,7 +1225,8 @@ function wizSave() {
   if (!grades.length) { W.msg = '학년을 적어 주세요. 예: 34'; W.ok = false; wizShow(); li && wz.querySelector('[data-e="grades"]')?.focus(); return false; }
   t.name = v('name').trim().slice(0, 20) || t.name; t.kind = ['jd', 'co', 'fac'].includes(v('kind')) ? v('kind') : 'jd';
   if (W.d.subjects.some(s => s.id === v('subj'))) t.subj = v('subj');
-  t.grades = grades; t.h = TT.int(v('h'), 0, 6, t.h); t.cls = v('cls').replace(/[^\d,~\- ]/g, '').trim().slice(0, 30);
+  t.grades = grades; t.h = TT.int(v('h'), 0, MAXP, t.h); t.week = v('week') === 'odd' || v('week') === 'even' ? v('week') : '';
+  t.cls = v('cls').replace(/[^\d,~\- ]/g, '').trim().slice(0, 30);
   W.edit = null; W.msg = `${t.name}: 고쳤습니다.`; W.ok = true;
   return true;
 }
@@ -1051,10 +1236,10 @@ function personLoad(st, name) {
   const rows = st.teachers.filter(t => t.name.trim() === name.trim() && TT.kc(t) !== 'fac');
   let need = 0; const per = [0, 0, 0, 0, 0];
   for (const t of rows) {
-    const cl = TT.classesOf(st, t); need += cl.length * t.h;
+    const cl = TT.classesOf(st, t); need += cl.length * t.h * (t.week ? 0.5 : 1);
     for (let d = 0; d < 5; d++) if (t.days[d]) for (const [g] of cl) per[d] = Math.max(per[d], st.periods[g - 1][d]);
   }
-  return { need, cap: per.reduce((a, b) => a + b, 0), per: DAYS.map((dn, d) => per[d] ? dn + per[d] : '').filter(Boolean).join('·') };
+  return { need: Math.round(need * 10) / 10, cap: per.reduce((a, b) => a + b, 0), per: DAYS.map((dn, d) => per[d] ? dn + per[d] : '').filter(Boolean).join('·') };
 }
 function wizAdd(txt) {
   const keep = state; let r;
@@ -1063,7 +1248,7 @@ function wizAdd(txt) {
   else {
     W.d.teachers.push(r); W.msg = `${r.name}: 넣었습니다.`; W.ok = true;
     const over = personLoad(W.d, r.name);
-    if (over.need > over.cap) { W.ok = false; W.msg = `${r.name}: 넣었습니다. 다만 한 사람이 주 ${over.need}시간을 맡는데 수업할 수 있는 시간은 ${over.per} = ${over.cap}칸이라, ${over.need - over.cap}시간은 같은 시간에 겹치게 들어갑니다(빨간 테두리로 표시).`; }
+    if (over.need > over.cap) { W.ok = false; W.msg = `${r.name}: 넣었습니다. 다만 한 사람이 주 ${fmtH(over.need)}시간을 맡는데 수업할 수 있는 시간은 ${over.per} = ${over.cap}칸이라, ${fmtH(over.need - over.cap)}시간은 같은 시간에 겹치게 들어갑니다(빨간 테두리로 표시).`; }
   }
   wizShow(); wizFocus();
   return typeof r !== 'string';
@@ -1085,8 +1270,9 @@ function wizFinish() {
 wz.addEventListener('input', e => {
   const el = e.target, w = el.dataset.w, g = +el.dataset.g; if (!W || !w) return;
   if (w === 'cls') W.d.classes[g] = TT.int(el.value, 0, 20, 0);
-  else if (w === 'per') { W.d.periods[g][+el.dataset.d] = TT.int(el.value, 0, P, 0); const t = wz.querySelector(`[data-tot="${g}"]`); if (t) t.textContent = W.d.periods[g].reduce((a, b) => a + b, 0); }
-  else if (w === 'lun') W.d.lunch[g] = TT.int(el.value, 1, P, 4);
+  else if (w === 'per') { W.d.periods[g][+el.dataset.d] = TT.int(el.value, 0, MAXP, 0); const t = wz.querySelector(`[data-tot="${g}"]`); if (t) t.textContent = W.d.periods[g].reduce((a, b) => a + b, 0); }
+  else if (w === 'lun') W.d.lunch[g] = TT.int(el.value, 1, MAXP, 4);
+  else if (w === 'stagger') W.d.staggerLunch = el.checked;
 });
 wz.addEventListener('click', e => {
   const b = e.target.closest('[data-w]'); if (!b || !W || b.tagName === 'INPUT') return;
@@ -1116,36 +1302,69 @@ wz.addEventListener('cancel', e => { if (W && W.edit) e.preventDefault(); });   
 
 /* ---------- 표 내보내기 ---------- */
 function matrixRows() {
-  const rows = [['학급', ...DAYS.flatMap(d => Array.from({ length: P }, (_, p) => d + (p + 1)))]];
+  const tl = tlOf();
+  const rows = [['학급', ...DAYS.flatMap(d => tl.slots.map(sl => d + sl.short))]];
   for (let g = 1; g <= G; g++) for (let c = 1; c <= state.classes[g - 1]; c++) {
     const r = [`${g}-${c}`];
-    for (let d = 0; d < 5; d++) for (let p = 0; p < P; p++) { const x = cellInfo(g, c, d, p); r.push(x.txt + (x.t ? `(${x.t.name})` : '')); }
+    for (let d = 0; d < 5; d++) for (const sl of tl.slots) {
+      if (sl.p >= state.periods[g - 1][d] || tl.slotOf(g, sl.p).idx !== sl.idx) { r.push(''); continue; }
+      const x = cellInfo(g, c, d, sl.p);
+      if (x.split) {
+        const oN = x.split.o.t ? `(${x.split.o.t.name})` : '', eN = x.split.e.t ? `(${x.split.e.t.name})` : '';
+        r.push(`${x.split.o.short || '-'}${oN}/${x.split.e.short || '-'}${eN}`);
+      } else {
+        const co = x.coNames?.length ? '+' + x.coNames.join(',') : '';
+        r.push(x.txt + (x.t ? `(${x.t.name}${co})` : ''));
+      }
+    }
     rows.push(r);
   }
   return rows;
 }
 function exportXlsx() {
   if (!window.XLSX) return ask('엑셀 파일을 만들 수 없습니다', '인터넷에 연결된 상태에서 다시 열어 주세요. 그동안은 표 복사를 쓰면 엑셀에 붙여 넣을 수 있습니다.', '확인');
-  const wb = XLSX.utils.book_new(), block = (title, fn) => [[title], ['', ...DAYS], ...Array.from({ length: P }, (_, p) => [p + 1 + '교시', ...DAYS.map((_, d) => fn(d, p))]), []];
+  const tl = tlOf(), wb = XLSX.utils.book_new();
+  const blockTL = (title, fn) => [[title], ['', ...DAYS], ...tl.slots.map((sl, si) => [sl.label, ...DAYS.map((_, d) => fn(d, si))]), []];
+  const blockP = (title, mp, fn) => [[title], ['', ...DAYS], ...Array.from({ length: mp }, (_, p) => [p + 1 + '교시', ...DAYS.map((_, d) => fn(d, p))]), []];
   const sheet = (name, rows, empty) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows.length ? rows : [[empty]]), name);
   sheet('전체', matrixRows());
-  const cells = Object.entries(plan.grid).map(([k, v]) => { const [g, c, d, p] = k.split('-'); return { g, c, dp: d + '-' + p, v }; });
   const tr = [];
   for (const { name, rows } of people()) {
     const ids = new Set(rows.map(t => t.id)), m = {};
-    for (const x of cells) if (ids.has(x.v.t)) m[x.dp] = x.g + '-' + x.c;
-    tr.push(...block(`${name} (${kc(rows[0]) === 'co' ? '협력강사' : '전담'}, ${[...new Set(rows.map(t => subj(t.subj)?.name || ''))].join('·')})`, (d, p) => m[d + '-' + p] || ''));
+    for (const [k, v] of Object.entries(plan.grid)) {
+      const [g, c, d, p] = k.split('-').map(Number), si = tl.slotOf(g, p).idx;
+      for (const pt of cellParts(v)) {
+        const hit = ids.has(pt.t) || (pt.co || []).some(co => ids.has(co.t));
+        if (hit) ((m[d + '-' + si] ||= [])).push(`${g}-${c}${pt.w ? '(' + (pt.w === 'odd' ? '홀' : '짝') + ')' : ''}`);
+      }
+    }
+    tr.push(...blockTL(`${name} (${kc(rows[0]) === 'co' ? '협력강사' : '전담'}, ${[...new Set(rows.map(t => subj(t.subj)?.name || ''))].join('·')})`, (d, si) => (m[d + '-' + si] || []).join(' / ')));
   }
   sheet('교사별', tr, '교사 없음');
   const cr = [];
-  for (let g = 1; g <= G; g++) for (let c = 1; c <= state.classes[g - 1]; c++)
-    cr.push(...block(`${g}학년 ${c}반`, (d, p) => { const x = cellInfo(g, c, d, p); return x.s ? x.s.name + (x.t ? ` (${kc(x.t) === 'fac' && x.r ? x.r.name : x.t.name})` : '') : x.v?.memo || ''; }));
+  for (let g = 1; g <= G; g++) for (let c = 1; c <= state.classes[g - 1]; c++) {
+    const mp = rowsFor([g]);
+    cr.push(...blockP(`${g}학년 ${c}반`, mp, (d, p) => {
+      const x = cellInfo(g, c, d, p);
+      if (x.split) return `홀:${x.split.o.s?.name || '-'}${x.split.o.t ? '(' + x.split.o.t.name + ')' : ''} / 짝:${x.split.e.s?.name || '-'}${x.split.e.t ? '(' + x.split.e.t.name + ')' : ''}`;
+      const co = x.coNames?.length ? '+' + x.coNames.join(',') : '';
+      return x.s ? x.s.name + (x.t ? ` (${kc(x.t) === 'fac' && x.r ? x.r.name : x.t.name}${co})` : '') : x.v?.memo || '';
+    }));
+  }
   sheet('학급별', cr, '학급 없음');
   const rr = [];
   for (const r of state.rooms) {
-    const m = {};
-    for (const x of cells) if (x.v.r === r.id) { const t = teacher(x.v.t); m[x.dp] = `${x.g}-${x.c} ${subj(x.v.s)?.name || ''}${t && kc(t) !== 'fac' ? ' (' + t.name + ')' : ''}`; }
-    rr.push(...block(r.name, (d, p) => m[d + '-' + p] || ''));
+    const m = {}, offSet = new Set(r.off || []);
+    for (const [k, v] of Object.entries(plan.grid)) {
+      const [g, c, d, p] = k.split('-').map(Number), si = tl.slotOf(g, p).idx;
+      for (const pt of cellParts(v)) {
+        if (pt.r === r.id) {
+          const t = teacher(pt.t);
+          (m[d + '-' + si] ||= []).push(`${g}-${c} ${subj(pt.s)?.name || ''}${t && kc(t) !== 'fac' ? ' (' + t.name + ')' : ''}${pt.w ? '[' + (pt.w === 'odd' ? '홀' : '짝') + ']' : ''}`);
+        }
+      }
+    }
+    rr.push(...blockTL(r.name, (d, si) => m[d + '-' + si]?.length ? m[d + '-' + si].join(' / ') : TT.isOff(offSet, d, tl.slots[si]) ? '(불가)' : ''));
   }
   sheet('특별실별', rr, '특별실 없음');
   XLSX.writeFile(wb, '시간표.xlsx');
@@ -1162,18 +1381,39 @@ function loadScript(src, globalName) {
 const rowsFor = gs => Math.max(1, ...gs.map(g => Math.max(...state.periods[g - 1])));
 const offAt = (gs, d, p) => gs.every(g => p >= state.periods[g - 1][d]);
 function hwpxPages(kind) {
-  const pages = [], blank = n => Array.from({ length: n }, () => Array(5).fill(null));
+  const pages = [], tl = tlOf(), blank = n => Array.from({ length: n }, () => Array(5).fill(null));
   if (kind === 'teachers') for (const { name, rows } of people()) {
     const ids = new Set(rows.map(t => t.id)), gs = [...new Set(rows.flatMap(t => t.grades))].filter(g => state.classes[g - 1]);
-    const n = rowsFor(gs.length ? gs : [1, 2, 3, 4, 5, 6]), cells = blank(n), subs = new Set(rows.map(t => t.subj));
-    for (let p = 0; p < n; p++) for (let d = 0; d < 5; d++) cells[p][d] = { kind: gs.length && offAt(gs, d, p) ? 'off' : 'paper' };
-    let total = 0;
-    for (const [k, v] of Object.entries(plan.grid)) if (ids.has(v.t)) {
-      const [g, c, d, p] = k.split('-').map(Number); if (p >= n) continue; total++;
-      cells[p][d] = { kind: 'lesson', a: `${g}-${c}`, b: [subs.size > 1 ? subj(v.s)?.name : '', room(v.r)?.name || ''].filter(Boolean).join(' · ') };
+    const n = tl.ns, rowLabels = tl.slots.map(s => s.short), cells = blank(n), subs = new Set(rows.map(t => t.subj));
+    const offSets = rows.map(t => new Set(t.off || []));
+    for (let si = 0; si < n; si++) for (let d = 0; d < 5; d++) {
+      const sl = tl.slots[si];
+      const noCls = gs.length && offAt(gs, d, sl.p);
+      const blk = rows.every((t, i) => !t.days[d] || TT.isOff(offSets[i], d, sl));
+      cells[si][d] = { kind: noCls || blk ? 'off' : 'paper', a: blk && !noCls ? '불가' : '' };
+    }
+    const hits = {}; let total = 0;
+    for (const [k, v] of Object.entries(plan.grid)) {
+      const [g, c, d, p] = k.split('-').map(Number), si = tl.slotOf(g, p).idx;
+      for (const pt of cellParts(v)) {
+        const isMain = ids.has(pt.t), isCo = (pt.co || []).some(co => ids.has(co.t));
+        if (!isMain && !isCo) continue;
+        total += pt.w ? 0.5 : 1;
+        ((hits[d + '-' + si] ||= [])).push({ g, c, s: pt.s, r: pt.r, w: pt.w, isCo });
+      }
+    }
+    for (const [ds, arr] of Object.entries(hits)) {
+      const [d, si] = ds.split('-').map(Number);
+      if (arr.length === 1) {
+        const x = arr[0];
+        cells[si][d] = { kind: 'lesson', a: `${x.g}-${x.c}`, b: [subs.size > 1 ? subj(x.s)?.name : '', room(x.r)?.name || '', x.w ? wLabel(x.w) : '', x.isCo ? '합동' : ''].filter(Boolean).join(' · ') };
+      } else {
+        const o = arr.find(x => x.w === 'odd') || arr[0], e = arr.find(x => x.w === 'even') || arr[1];
+        cells[si][d] = { kind: 'lesson', a: `${o.g}-${o.c}/${e.g}-${e.c}`, b: '홀수주 / 짝수주' };
+      }
     }
     const t0 = rows[0];
-    pages.push({ title: `${name} 시간표`, sub: `${kc(t0) === 'co' ? '협력강사' : '전담'} · ${[...subs].map(id => subj(id)?.name || '').join('·')} · ${gs.join('·')}학년 · 주 ${total}시간`, rows: n, cells });
+    pages.push({ title: `${name} 시간표`, sub: `${kc(t0) === 'co' ? '협력강사' : '전담'} · ${[...subs].map(id => subj(id)?.name || '').join('·')} · ${gs.join('·')}학년 · 주 ${fmtH(Math.round(total * 10) / 10)}시간`, rows: n, rowLabels, cells });
   }
   if (kind === 'classes' || kind === 'grade') for (let g = 1; g <= G; g++) {
     if (kind === 'grade' && g !== classGrade) continue;
@@ -1181,21 +1421,43 @@ function hwpxPages(kind) {
       const n = rowsFor([g]), cells = blank(n);
       for (let p = 0; p < n; p++) for (let d = 0; d < 5; d++) {
         if (p >= state.periods[g - 1][d]) { cells[p][d] = { kind: 'off' }; continue; }
-        const v = plan.grid[key(g, c, d, p)] || {}, sj = subj(v.s), t = teacher(v.t), r = room(v.r);
-        cells[p][d] = { kind: t ? 'lesson' : sj ? 'paper' : 'free', a: sj ? sj.name : v.memo || '', b: t ? (kc(t) === 'fac' ? (r ? r.name : '') : t.name + (r ? ' · ' + r.name : '')) : sj && v.memo ? v.memo : '' };
+        const v = plan.grid[key(g, c, d, p)];
+        if (v?.split) {
+          const o = partDesc(v.odd), e = partDesc(v.even);
+          cells[p][d] = { kind: o.t || e.t ? 'lesson' : 'paper', a: `${o.s?.short || '-'}/${e.s?.short || '-'}`, b: `홀:${o.t ? o.t.name : '담임'} / 짝:${e.t ? e.t.name : '담임'}` };
+          continue;
+        }
+        const x = v || {}, sj = subj(x.s), t = teacher(x.t), r = room(x.r), cos = (x.co || []).map(co => teacher(co.t)?.name).filter(Boolean);
+        const who = t ? (kc(t) === 'fac' ? (r ? r.name : '') : t.name + (cos.length ? '+' + cos.join(',') : '') + (r ? ' · ' + r.name : '')) : sj && x.memo ? x.memo : '';
+        cells[p][d] = { kind: t ? 'lesson' : sj ? 'paper' : 'free', a: sj ? sj.name : x.memo || '', b: who };
       }
       pages.push({ title: `${g}학년 ${c}반 시간표`, sub: `점심은 ${state.lunch[g - 1]}교시 뒤 · 색이 있는 칸은 전담·강사 수업`, rows: n, cells });
     }
   }
   if (kind === 'rooms') for (const r of state.rooms) {
-    const gs = [], cells = blank(P); let total = 0;
-    for (let p = 0; p < P; p++) for (let d = 0; d < 5; d++) cells[p][d] = { kind: 'paper' };
-    for (const [k, v] of Object.entries(plan.grid)) if (v.r === r.id) {
-      const [g, c, d, p] = k.split('-').map(Number), t = teacher(v.t); total++; gs.push(g);
-      cells[p][d] = { kind: 'lesson', a: `${g}-${c}`, b: (subj(v.s)?.name || '') + (t && kc(t) !== 'fac' ? ' · ' + t.name : ' · 담임') };
+    const n = tl.ns, rowLabels = tl.slots.map(s => s.short), cells = blank(n), offSet = new Set(r.off || []), hits = {}; let total = 0;
+    for (let si = 0; si < n; si++) for (let d = 0; d < 5; d++) {
+      const blk = TT.isOff(offSet, d, tl.slots[si]);
+      cells[si][d] = { kind: blk ? 'off' : 'paper', a: blk ? '불가' : '' };
     }
-    const n = rowsFor(gs.length ? [...new Set(gs)] : [6]);
-    pages.push({ title: `${r.name} 사용 시간표`, sub: `주 ${total}시간 사용`, rows: n, cells: cells.slice(0, n) });
+    for (const [k, v] of Object.entries(plan.grid)) {
+      const [g, c, d, p] = k.split('-').map(Number), si = tl.slotOf(g, p).idx;
+      for (const pt of cellParts(v)) if (pt.r === r.id) {
+        total += pt.w ? 0.5 : 1;
+        ((hits[d + '-' + si] ||= [])).push({ g, c, s: pt.s, t: teacher(pt.t), w: pt.w });
+      }
+    }
+    for (const [ds, arr] of Object.entries(hits)) {
+      const [d, si] = ds.split('-').map(Number);
+      if (arr.length === 1) {
+        const x = arr[0];
+        cells[si][d] = { kind: 'lesson', a: `${x.g}-${x.c}`, b: (subj(x.s)?.name || '') + (x.t && kc(x.t) !== 'fac' ? ' · ' + x.t.name : ' · 담임') + (x.w ? ' · ' + wLabel(x.w) : '') };
+      } else {
+        const o = arr.find(x => x.w === 'odd') || arr[0], e = arr.find(x => x.w === 'even') || arr[1];
+        cells[si][d] = { kind: 'lesson', a: `${o.g}-${o.c}/${e.g}-${e.c}`, b: '홀수주 / 짝수주' };
+      }
+    }
+    pages.push({ title: `${r.name} 사용 시간표`, sub: `주 ${fmtH(Math.round(total * 10) / 10)}시간 사용`, rows: n, rowLabels, cells });
   }
   return pages;
 }
@@ -1227,8 +1489,12 @@ function nextColor() {
   for (const t of state.teachers) used[((t.color % NCOL) + NCOL) % NCOL]++;
   return used.indexOf(Math.min(...used));
 }
-const newRow = o => ({ id: uid('t'), name: '새 교사', kind: 'jd', subj: state.subjects[0]?.id ?? null, grades: [], h: 1, color: nextColor(), room: '', cls: '', start: 0, sd: 0, sp: 0, dir: 1, maxDay: 0, days: [true, true, true, true, true], ...o });
-// "영어 34 2", "김영어 영어 3-4 2시간", "체육 34 1 체육관"처럼 한 줄로 적은 것을 수업 줄로 바꾼다. 못 읽으면 안내 글을 돌려준다.
+const newRow = o => ({
+  id: uid('t'), name: '새 교사', kind: 'jd', subj: state.subjects[0]?.id ?? null, grades: [], h: 1, color: nextColor(),
+  room: '', cls: '', start: 0, sd: 0, sp: 0, dir: 1, maxDay: 0, days: [true, true, true, true, true],
+  week: '', block: 0, pair: '', off: [], ...o,
+});
+// "영어 34 2", "보건 5 0.5", "도덕 5 0.5 짝수주", "원어민 영어 56 1 합동", "뮤지컬 음악 6 2 연강 협력"
 function parseQuick(txt) {
   txt = String(txt).trim().replace(/\s+/g, ' ');
   if (!txt) return '과목, 학년, 시수를 적어 주세요. 예: 영어 34 2';
@@ -1239,16 +1505,21 @@ function parseQuick(txt) {
   if (!sj) { const tok = txt.split(' '), i = tok.findIndex(w => state.subjects.some(s => s.short === w)); if (i >= 0) { sj = state.subjects.find(s => s.short === tok[i]); at = tok.slice(0, i).join(' ').length + (i ? 1 : 0); len = tok[i].length; } }
   if (!sj) return `"${txt}"에서 과목을 찾지 못했습니다. '주당 시수' 표에 있는 과목 이름을 넣어 주세요. 예: 영어 34 2`;
   const name = txt.slice(0, at).trim().slice(0, 20), o = { subj: sj.id };
-  let grades = null, h = null; const only = [], cnums = [];   // only: "3-4"처럼 적은 반, cnums: "4반"처럼 반 번호만
+  let grades = null, h = null; const only = [], cnums = [];
   for (const w of txt.slice(at + len).trim().split(' ').filter(Boolean)) {
     const rm = state.rooms.find(r => r.name === w);
     if (rm) o.room = rm.id;
+    else if (/^(합동|동시|코티칭)(:(.+))?$/.test(w)) { const m = w.match(/^(?:합동|동시|코티칭)(?::(.+))?$/); o.kind = 'co'; o.pair = m[1] ? m[1].trim() : '@subj'; }
+    else if (/^(홀수주|홀주|격주)$/.test(w)) o.week = 'odd';
+    else if (/^(짝수주|짝주)$/.test(w)) o.week = 'even';
+    else if (/^(2?연강|연속)$/.test(w)) o.block = 1;
     else if (/협력|강사/.test(w)) o.kind = 'co';
     else if (/^(특별실|담임)/.test(w)) o.kind = 'fac';
-    else if (/^[1-6]-\d{1,2}(,\d{1,2})*반?$/.test(w)) { const [g, cs] = w.replace('반', '').split('-'); for (const c of cs.split(',')) only.push([+g, +c]); }   // 학교 표기: 3-4 = 3학년 4반
+    else if (/^[1-6]-\d{1,2}(,\d{1,2})*반?$/.test(w)) { const [g, cs] = w.replace('반', '').split('-'); for (const c of cs.split(',')) only.push([+g, +c]); }
     else if (/^\d{1,2}([,·]\d{1,2})*반$/.test(w)) cnums.push(...w.replace('반', '').split(/[,·]/).map(Number));
-    else if (!grades && !only.length && !cnums.length && /^[1-6][1-6,·~]*(학년)?$/.test(w)) grades = parseGrades(w);   // 반을 먼저 적었으면 뒤 숫자는 시수
-    else if (h === null && /^\d+(시간|시수)?$/.test(w)) h = TT.int(parseInt(w, 10), 0, 6, 1);
+    else if (!grades && !only.length && !cnums.length && /^[1-6][1-6,·~]*(학년)?$/.test(w)) grades = parseGrades(w);
+    else if (h === null && /^0\.5(시간|시수)?$/.test(w)) { h = 1; if (!o.week) o.week = 'odd'; }
+    else if (h === null && /^\d+(시간|시수)?$/.test(w)) h = TT.int(parseInt(w, 10), 0, MAXP, 1);
     else return `"${w}"를 읽지 못했습니다. 과목 뒤에 학년과 학급당 주 시수를 적어 주세요. 예: 영어 34 2`;
   }
   if (cnums.length) { if (!grades || grades.length !== 1) return '반 번호를 적을 때는 학년을 하나만 적어 주세요. 예: 도덕 3 4반 1 또는 도덕 3-4 1'; for (const c of cnums) only.push([grades[0], c]); }
@@ -1260,7 +1531,8 @@ function parseQuick(txt) {
     grades = gs; o.cls = [...new Set(only.map(x => x[1]))].sort((a, b) => a - b).join(',');
   }
   if (!grades || !grades.length) return '몇 학년을 맡는지 적어 주세요. 예: 영어 34 2';
-  o.grades = grades; o.h = h ?? Math.min(6, eff(sj.id, grades[0]) || 1);
+  o.grades = grades; o.h = h ?? Math.min(MAXP, Math.ceil(eff(sj.id, grades[0])) || 1);
+  if (h === null && eff(sj.id, grades[0]) === 0.5 && !o.week) o.week = 'odd';
   o.name = name || (o.cls ? `${sj.name}(${grades[0]}-${o.cls})` : sj.name + (state.teachers.filter(t => t.subj === sj.id).length + 1));
   return newRow(o);
 }
@@ -1268,11 +1540,22 @@ function quickAdd() {
   const el = $('#quick'), r = parseQuick(el.value);
   if (typeof r === 'string') { quickMsg = r; quickOk = false; refresh(); el.focus?.(); return; }
   state.teachers.push(r); state.sample = false; quickOk = true;
-  quickMsg = `${r.name}: 추가했습니다(${r.grades.join('·')}학년, 학급당 주 ${r.h}시간).`;
+  quickMsg = `${r.name}: 추가했습니다(${r.grades.join('·')}학년, 학급당 주 ${r.h}시간${r.week ? ' · ' + wLabel(r.week) : ''}${r.pair ? ' · 합동' : ''}${r.block === 1 ? ' · 연강' : ''}).`;
   changed('set'); const q = $('#quick'); if (q) { q.value = ''; q.focus(); }
 }
-const KEEPS = new Set(['sname', 'sshort', 'rname', 'tname', 'hold']);                   // 배치를 다시 하지 않아도 되는 값
-const REPLACE = new Set(['tstart', 'tsd', 'tsp', 'tdir', 'tmax', 'tday']);             // 그 줄을 다시 놓아야 하는 값
+function toggleOff(kind, id, keys) {
+  const obj = kind === 'r' ? room(id) : teacher(id); if (!obj) return;
+  const set = new Set(obj.off || []);
+  const allOn = keys.every(k => set.has(k));
+  for (const k of keys) allOn ? set.delete(k) : set.add(k);
+  obj.off = [...set].sort();
+  state.sample = false;
+  if (kind === 't') dropBase(obj.id);
+  else for (const t of state.teachers) if (t.room === obj.id) dropBase(t.id);
+  changed('set');
+}
+const KEEPS = new Set(['sname', 'sshort', 'rname', 'tname', 'hold']);
+const REPLACE = new Set(['tstart', 'tsd', 'tsp', 'tdir', 'tmax', 'tday', 'tweek', 'tblock', 'tpair']);
 document.addEventListener('change', e => {
   const el = e.target, f = el.dataset.f;
   if (el.id === 'eT') { const t = teacher(el.value); if (t && subj(t.subj)) $('#eS').value = t.subj; return; }
@@ -1280,36 +1563,41 @@ document.addEventListener('change', e => {
   if (f === 'fclass') { findCls = el.value; flash = null; return render(); }
   if (f === 'stone') { stOne = el.checked; flash = null; return render(); }
   if (f === 'altname') { const x = alts().find(y => y.id === el.dataset.a); if (x) { x.name = el.value.trim().slice(0, 20) || x.name; pushUndo(); snap = JSON.stringify(state); persist(); render(); } return; }
+  if (f === 'staggerLunch') { state.staggerLunch = el.checked; state.sample = false; delete state.base; changed('set', true); return; }
   const g = +el.dataset.g, s = subj(el.dataset.s), t = teacher(el.dataset.t), r = room(el.dataset.r);
   const n = (lo, hi, def = 0) => TT.int(el.value, lo, hi, def);
+  const nh = (lo, hi, def = 0) => TT.half(el.value, lo, hi, def);
   if ((f[0] === 's' && !s) || (f[0] === 't' && !t) || (f[0] === 'r' && !r)) return;
   if (f === 'classes') state.classes[g] = n(0, 20);
-  else if (f === 'periods') state.periods[g][+el.dataset.d] = n(0, P);
-  else if (f === 'lunch') state.lunch[g] = n(1, P, 4);
-  else if (f === 'hours') state.hours[el.dataset.s][g] = n(0, 12);
-  else if (f === 'delta') state.delta[el.dataset.s][g] = n(-9, 9);
+  else if (f === 'periods') state.periods[g][+el.dataset.d] = n(0, MAXP);
+  else if (f === 'lunch') state.lunch[g] = n(1, MAXP, 4);
+  else if (f === 'hours') state.hours[el.dataset.s][g] = nh(0, 12);
+  else if (f === 'delta') state.delta[el.dataset.s][g] = nh(-9, 9);
   else if (f === 'hold') state.hold = el.checked;
   else if (f === 'sname') s.name = el.value.trim().slice(0, 20) || s.name;
   else if (f === 'sshort') s.short = [...el.value.trim()].slice(0, 2).join('') || [...s.name][0];
   else if (f === 'sblock') s.block = el.checked;
   else if (f === 'rname') r.name = el.value.trim().slice(0, 20) || r.name;
   else if (f === 'tname') t.name = el.value.trim().slice(0, 20) || t.name;
-  else if (f === 'tkind') t.kind = ['jd', 'co', 'fac'].includes(el.value) ? el.value : 'jd';
+  else if (f === 'tkind') { t.kind = ['jd', 'co', 'fac'].includes(el.value) ? el.value : 'jd'; if (t.kind === 'fac') t.pair = ''; }
   else if (f === 'tsubj') { if (subj(el.value)) t.subj = el.value; }
-  else if (f === 'th') t.h = n(0, 6);
+  else if (f === 'th') t.h = n(0, MAXP);
   else if (f === 'tgrades') t.grades = parseGrades(el.value);
   else if (f === 'tcls') t.cls = el.value.replace(/[^\d,~\- ]/g, '').trim().slice(0, 30);
   else if (f === 'troom') t.room = room(el.value) ? el.value : '';
+  else if (f === 'tweek') t.week = el.value === 'odd' || el.value === 'even' ? el.value : '';
+  else if (f === 'tblock') t.block = Number(el.value) === 1 ? 1 : Number(el.value) === -1 ? -1 : 0;
+  else if (f === 'tpair') { t.pair = String(el.value || '').trim().slice(0, 24); if (t.pair && t.kind !== 'co') t.kind = 'co'; }
   else if (f === 'tstart') t.start = n(0, 20);
   else if (f === 'tsd') t.sd = n(0, 5);
-  else if (f === 'tsp') t.sp = n(0, P);
+  else if (f === 'tsp') t.sp = n(0, MAXP);
   else if (f === 'tdir') t.dir = el.value === '-1' ? -1 : 1;
-  else if (f === 'tmax') t.maxDay = n(0, P);
+  else if (f === 'tmax') t.maxDay = n(0, MAXP);
   else if (f === 'tday') { const d = +el.dataset.d; if (d >= 0 && d < 5) { t.days[d] = el.checked; if (!t.days.some(Boolean)) t.days[d] = true; } }
   else return;
   if (f !== 'hold') state.sample = false;
   if (REPLACE.has(f)) dropBase(t.id);
-  changed(KEEPS.has(f) ? 'keep' : 'set', true);
+  changed(KEEPS.has(f) ? 'keep' : 'set', f !== 'tweek' && f !== 'tpair' && f !== 'tblock' && f !== 'tkind');
 });
 document.addEventListener('click', async e => {
   const inMenu = cm.contains(e.target), td = !inMenu && e.target.closest('td[data-k]');
@@ -1328,6 +1616,11 @@ document.addEventListener('click', async e => {
   else if (a === 'cmpSide') { cmpSide = b.dataset.v === 'alt' ? 'alt' : 'now'; render(); }
   else if (a === 'altDel') { const x = alts().find(y => y.id === b.dataset.a); if (x && await ask(`"${x.name}"을(를) 지울까요?`, '저장해 둔 이 안이 사라집니다. 지금 시간표는 그대로입니다.', '지우기', '취소')) { state.alts = alts().filter(y => y !== x); if (cmpId === x.id && mode === 'cmp') { mode = 'edit'; cmpSide = 'now'; } changed('keep'); } }
   else if (a === 'adv') { const id = b.dataset.t; advOpen.has(id) ? advOpen.delete(id) : advOpen.add(id); render(); }
+  else if (a === 'rOff') { const id = b.dataset.r; roomOffOpen.has(id) ? roomOffOpen.delete(id) : roomOffOpen.add(id); render(); }
+  else if (a === 'tOff') { const id = b.dataset.t; tOffOpen.has(id) ? tOffOpen.delete(id) : tOffOpen.add(id); render(); }
+  else if (a === 'offCell') toggleOff(b.dataset.k, b.dataset.id, [b.dataset.o]);
+  else if (a === 'offDay') { const d = b.dataset.d; toggleOff(b.dataset.k, b.dataset.id, tlOf().slots.map(sl => `${d}-${sl.id}`)); }
+  else if (a === 'offSlot') { const s = b.dataset.s; toggleOff(b.dataset.k, b.dataset.id, DAYS.map((_, d) => `${d}-${s}`)); }
   else if (a === 'guide') guideOpen(0);
   else if (a === 'wizard') wizStart(true);
   else if (a === 'toMove' || a === 'toFind') { const t = teacher(focusT); if (t) { mode = a === 'toMove' ? 'move' : 'find'; resetPick(); mvDir = t.dir; findCls = ''; drawer = { kind: '', k: '' }; render(); } }
@@ -1363,7 +1656,7 @@ document.addEventListener('click', async e => {
     for (const k in state.fixed) if (state.fixed[k].t === b.dataset.t) delete state.fixed[k];
     quickMsg = ''; state.sample = false; changed('set');
   }
-  else if (a === 'addRoom') { const id = uid('r'); state.rooms.push({ id, name: '새 특별실' }); state.sample = false; changed('keep'); $('#rn_' + id)?.select(); }
+  else if (a === 'addRoom') { const id = uid('r'); state.rooms.push({ id, name: '새 특별실', off: [] }); state.sample = false; changed('keep'); $('#rn_' + id)?.select(); }
   else if (a === 'delRoom') {
     const r = room(b.dataset.r); if (!r) return;
     const n = state.teachers.filter(t => t.room === r.id).length;

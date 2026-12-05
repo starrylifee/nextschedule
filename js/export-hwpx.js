@@ -71,22 +71,26 @@
       '<hp:cellAddr colAddr="' + col + '" rowAddr="' + row + '"/><hp:cellSpan colSpan="1" rowSpan="1"/>' +
       '<hp:cellSz width="' + width + '" height="' + height + '"/><hp:cellMargin left="200" right="200" top="150" bottom="150"/></hp:tc>';
   }
-  // page: { title, sub, rows, cells[p][d] = { a: 굵은 글, b: 작은 글, kind: 'lesson'|'paper'|'free'|'off' } }
+  // page: { title, sub, rows, rowLabels?, cells[p][d] = { a: 굵은 글, b: 작은 글, kind: 'lesson'|'paper'|'free'|'off' } }
   function table(page, s, index) {
+    const labels = page.rowLabels || Array.from({ length: page.rows }, (_, p) => String(p + 1));
+    const wide = labels.some(l => String(l).length > 2);
+    const col0 = wide ? 7600 : COL0, colw = Math.floor((W - col0) / 5);
     const rowH = Math.floor((H - 9000 - HEAD) / Math.max(page.rows, 5));
-    let rows = '<hp:tr>' + cell(0, 0, COL0, HEAD, s.headFill, paragraph(s.center, run(s.head, '교시'))) +
-      ['월', '화', '수', '목', '금'].map((d, i) => cell(0, i + 1, COLW, HEAD, s.headFill, paragraph(s.center, run(s.head, d)))).join('') + '</hp:tr>';
+    let rows = '<hp:tr>' + cell(0, 0, col0, HEAD, s.headFill, paragraph(s.center, run(s.head, '교시'))) +
+      ['월', '화', '수', '목', '금'].map((d, i) => cell(0, i + 1, colw, HEAD, s.headFill, paragraph(s.center, run(s.head, d)))).join('') + '</hp:tr>';
     for (let p = 0; p < page.rows; p++) {
-      rows += '<hp:tr>' + cell(p + 1, 0, COL0, rowH, s.headFill, paragraph(s.center, run(s.head, String(p + 1))));
+      const lb = String(labels[p] ?? p + 1);
+      rows += '<hp:tr>' + cell(p + 1, 0, col0, rowH, s.headFill, paragraph(s.center, run(lb.length > 2 ? s.small : s.head, lb)));
       for (let d = 0; d < 5; d++) {
         const c = page.cells[p][d] || { kind: 'off' };
         const body = paragraph(s.center, run(s.main, c.a || '')) + (c.b ? paragraph(s.center, run(s.small, c.b)) : '');
-        rows += cell(p + 1, d + 1, COLW, rowH, s[c.kind] || s.paper, body);
+        rows += cell(p + 1, d + 1, colw, rowH, s[c.kind] || s.paper, body);
       }
       rows += '</hp:tr>';
     }
     const tbl = '<hp:tbl id="' + (1000 + index) + '" zOrder="' + index + '" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="NONE" repeatHeader="0" rowCnt="' + (page.rows + 1) + '" colCnt="6" cellSpacing="0" borderFillIDRef="' + s.paper + '" noAdjust="0">' +
-      '<hp:sz width="' + (COL0 + COLW * 5) + '" widthRelTo="ABSOLUTE" height="' + (HEAD + rowH * page.rows) + '" heightRelTo="ABSOLUTE" protect="0"/>' +
+      '<hp:sz width="' + (col0 + colw * 5) + '" widthRelTo="ABSOLUTE" height="' + (HEAD + rowH * page.rows) + '" heightRelTo="ABSOLUTE" protect="0"/>' +
       '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>' +
       '<hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="200" right="200" top="150" bottom="150"/>' + rows + '</hp:tbl>';
     return paragraph(s.left, '<hp:run charPrIDRef="' + s.sub + '">' + tbl + '<hp:t/></hp:run>');

@@ -49,6 +49,9 @@
       brush.appendChild(color);
       el.appendChild(brush);
     });
+    const noBorder = () => add('borderFills', el => {
+      for (const edge of ['leftBorder', 'rightBorder', 'topBorder', 'bottomBorder']) first(el, edge).setAttribute('type', 'NONE');
+    });
     const align = horizontal => add('paraProperties', el => {
       first(el, 'align').setAttribute('horizontal', horizontal);
       first(el, 'breakSetting').setAttribute('breakNonLatinWord', 'BREAK_WORD');
@@ -60,16 +63,19 @@
       title: font(2200, '#1E3A5F', true), sub: font(1150, '#526170', false), head: font(1300, '#1E3A5F', true),
       main: font(1700, '#1C1F23', true), small: font(1050, '#526170', false), foot: font(900, '#8A8F98', false),
       paper: border('#FFFFFF'), lesson: border('#EAF2FC'), headFill: border('#E8EFF6'), off: border('#EDEFF2'), free: border('#F7F7F5'),
+      // 한 장에 모으기(교육계획서 양식)
+      sName: font(1150, '#1C1F23', true), sHead: font(900, '#1E3A5F', true), sCell: font(950, '#1C1F23', false), sSmall: font(780, '#526170', false),
+      sTitle: font(1800, '#1C1F23', true), titleFill: border('#A8D8DC'), none: noBorder(),
     };
   }
   const run = (style, value) => '<hp:run charPrIDRef="' + style + '"><hp:t>' + escapeText(value) + '</hp:t></hp:run>';
   const paragraph = (style, runs, pageBreak) => '<hp:p id="0" paraPrIDRef="' + style + '" styleIDRef="0" pageBreak="' + Number(!!pageBreak) +
     '" columnBreak="0" merged="0">' + runs + '</hp:p>';
-  function cell(row, col, width, height, fill, body) {
+  function cell(row, col, width, height, fill, body, colSpan = 1, rowSpan = 1, margin = 150) {
     return '<hp:tc name="" header="' + Number(row === 0) + '" hasMargin="1" protect="0" editable="0" dirty="0" borderFillIDRef="' + fill + '">' +
       '<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">' + body + '</hp:subList>' +
-      '<hp:cellAddr colAddr="' + col + '" rowAddr="' + row + '"/><hp:cellSpan colSpan="1" rowSpan="1"/>' +
-      '<hp:cellSz width="' + width + '" height="' + height + '"/><hp:cellMargin left="200" right="200" top="150" bottom="150"/></hp:tc>';
+      '<hp:cellAddr colAddr="' + col + '" rowAddr="' + row + '"/><hp:cellSpan colSpan="' + colSpan + '" rowSpan="' + rowSpan + '"/>' +
+      '<hp:cellSz width="' + width + '" height="' + height + '"/><hp:cellMargin left="' + Math.min(200, margin + 50) + '" right="' + Math.min(200, margin + 50) + '" top="' + margin + '" bottom="' + margin + '"/></hp:tc>';
   }
   // page: { title, sub, rows, rowLabels?, cells[p][d] = { a: 굵은 글, b: 작은 글, kind: 'lesson'|'paper'|'free'|'off' } }
   function table(page, s, index) {
@@ -96,6 +102,52 @@
     return paragraph(s.left, '<hp:run charPrIDRef="' + s.sub + '">' + tbl + '<hp:t/></hp:run>');
   }
 
+  const tblXml = (index, rows, rowCnt, colCnt, width, height, s) =>
+    '<hp:tbl id="' + (1000 + index) + '" zOrder="' + index + '" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="NONE" repeatHeader="0" rowCnt="' + rowCnt + '" colCnt="' + colCnt + '" cellSpacing="0" borderFillIDRef="' + s.paper + '" noAdjust="0">' +
+    '<hp:sz width="' + width + '" widthRelTo="ABSOLUTE" height="' + height + '" heightRelTo="ABSOLUTE" protect="0"/>' +
+    '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>' +
+    '<hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="200" right="200" top="150" bottom="150"/>' + rows + '</hp:tbl>';
+  const inPara = (s, tbl, pageBreak) => paragraph(s.left, '<hp:run charPrIDRef="' + s.sub + '">' + tbl + '<hp:t/></hp:run>', pageBreak);
+
+  /* 한 장에 모으기: 교육계획서처럼 A4 한 쪽에 작은 시간표 8개(2열 × 4줄). 두 표는 가운데 빈 칸을 둔 13칸짜리 표 하나로 만든다. */
+  const GAP = 1800, PAIRS = 4;
+  function sheetPair(A, B, s, index) {
+    const half = Math.floor((W - GAP) / 2), c0 = 3400, cw = Math.floor((half - c0) / 5), wh = c0 + cw * 5;
+    const n = Math.max(A.rows, B ? B.rows : 0), NAME = 1500, HD = 1150;
+    const rowH = Math.floor((Math.floor((H - 3600) / PAIRS) - 1300 - NAME - HD) / Math.max(n, 6));
+    const label = (pg, p) => { const l = String((pg.rowLabels || [])[p] ?? p + 1); return /^\d+$/.test(l) ? l + '교시' : l; };
+    const side = (pg, row, col0) => {
+      if (row === 0) return cell(0, col0, wh, NAME, s.paper, paragraph(s.left, run(s.sName, pg.title)), 6, 1, 80);
+      if (row === 1) return cell(1, col0, c0, HD, s.headFill, paragraph(s.center, run(s.sHead, ''))) +
+        ['월', '화', '수', '목', '금'].map((d, i) => cell(1, col0 + i + 1, cw, HD, s.headFill, paragraph(s.center, run(s.sHead, d)), 1, 1, 80)).join('');
+      const p = row - 2, has = p < pg.rows;
+      let h = cell(row, col0, c0, rowH, s.headFill, paragraph(s.center, run(s.sHead, has ? label(pg, p) : '')), 1, 1, 60);
+      for (let d = 0; d < 5; d++) {
+        const c = has ? pg.cells[p][d] || { kind: 'off' } : { kind: 'off' };
+        const body = paragraph(s.center, run(s.sCell, c.a || '')) + (c.b ? paragraph(s.center, run(s.sSmall, c.b)) : '');
+        h += cell(row, col0 + d + 1, cw, rowH, c.kind === 'off' ? s.free : s.paper, body, 1, 1, 60);
+      }
+      return h;
+    };
+    let rows = '';
+    for (let r = 0; r < n + 2; r++) {
+      rows += '<hp:tr>' + side(A, r, 0);
+      if (B) rows += (r === 0 ? cell(0, 6, GAP, NAME + HD + rowH * n, s.none, paragraph(s.left, run(s.sSmall, '')), 1, n + 2, 0) : '') + side(B, r, 7);
+      rows += '</hp:tr>';
+    }
+    return tblXml(index, rows, n + 2, B ? 13 : 6, B ? wh * 2 + GAP : wh, NAME + HD + rowH * n, s);
+  }
+  function sheetBody(doc, s, controls) {
+    const bar = tblXml(900, '<hp:tr>' + cell(0, 0, W, 2400, s.titleFill, paragraph(s.center, run(s.sTitle, doc.title || '')), 1, 1, 100) + '</hp:tr>', 1, 1, W, 2400, s);
+    let body = paragraph(s.left, controls + '<hp:run charPrIDRef="' + s.sub + '">' + bar + '<hp:t/></hp:run>');
+    for (let i = 0, k = 0; i < doc.pages.length; i += 2, k++) {
+      const newPage = k > 0 && k % PAIRS === 0;
+      if (!newPage) body += paragraph(s.left, run(s.sSmall, ''));
+      body += inPara(s, sheetPair(doc.pages[i], doc.pages[i + 1], s, k), newPage);
+    }
+    return body + paragraph(s.left, run(s.foot, doc.foot || ''));
+  }
+
   async function build(doc) {
     const zip = await window.JSZip.loadAsync(window.HwpxTemplate, { base64: true });
     const header = await readXml(zip, 'Contents/header.xml');
@@ -110,7 +162,7 @@
     for (const side of ['header', 'footer']) margin.setAttribute(side, '0');
     const controls = serialize(first(section, 'run'));   // 구역 설정(용지 등)은 첫 문단에 그대로 둔다
     section.documentElement.replaceChildren();
-    const body = doc.pages.map((pg, i) =>
+    const body = doc.sheet ? sheetBody(doc, s, controls) : doc.pages.map((pg, i) =>
       paragraph(s.left, (i ? '' : controls) + run(s.title, pg.title), i > 0) +
       paragraph(s.left, run(s.sub, pg.sub || '')) +
       table(pg, s, i) +

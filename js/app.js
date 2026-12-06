@@ -282,7 +282,7 @@ function viewTeachers() {
     }
   }
   const labels = tl.slots.map(s => s.short);
-  return `<div class="bar noprint"><span class="muted">한글 파일은 A4 한 쪽에 한 사람씩 큰 표로 만듭니다.</span>${outBar('teachers')}</div><div class="pane"><div class="cards">${ppl.map(({ name, rows }) => {
+  return `<div class="bar noprint"><span class="muted">한글 파일은 A4 한 쪽에 한 사람씩 큰 표로, "한 장에 모아"는 한 쪽에 8명씩 만듭니다.</span>${outBar('teachers', `${EMBEDDED ? '' : '<button class="btn small" data-act="hwpx" data-v="teachersSheet" title="교육계획서처럼 A4 한 쪽에 8개씩 모읍니다">한글(한 장에 모아)</button>'}`)}</div><div class="pane"><div class="cards">${ppl.map(({ name, rows }) => {
     const m = {}, offSets = rows.map(t => new Set(t.off || []));
     let n = 0, want = 0, ok = 0, all = 0;
     for (const t of rows) {
@@ -359,7 +359,7 @@ function viewRooms() {
     cards.push(card(t.name, `주 ${fmtH(Math.round(n * 10) / 10)}시간 사용 · 담임`, m, new Set(t.off || [])));
   }
   if (!cards.length) return `<div class="empty">등록된 특별실이 없습니다. <a href="#setup">설정</a>의 '특별실'에서 과학실, 체육관 같은 곳을 추가하고 '전담·강사'에서 쓸 곳을 고르세요.</div>`;
-  return `<div class="bar noprint"><span class="muted">한글 파일은 A4 한 쪽에 한 곳씩 큰 표로 만듭니다.</span>${outBar('rooms')}</div><div class="pane"><div class="cards">${cards.join('')}</div>
+  return `<div class="bar noprint"><span class="muted">한글 파일은 A4 한 쪽에 한 곳씩 큰 표로, "한 장에 모아"는 한 쪽에 8곳씩 만듭니다.</span>${outBar('rooms', `${EMBEDDED ? '' : '<button class="btn small" data-act="hwpx" data-v="roomsSheet" title="교육계획서처럼 A4 한 쪽에 8개씩 모읍니다">한글(한 장에 모아)</button>'}`)}</div><div class="pane"><div class="cards">${cards.join('')}</div>
   <p class="note">한 특별실은 한 시간에 한 학급만 씁니다. 2부제 급식이면 4교시 저·고학년 시간에 각각 한 반씩, 격주 수업이면 홀수주·짝수주에 각각 한 반씩 쓸 수 있습니다.</p></div>`;
 }
 function viewClasses() {
@@ -1475,7 +1475,7 @@ function hwpxPages(kind) {
       }
     }
     const t0 = rows[0];
-    pages.push({ title: `${name} 시간표`, sub: `${kc(t0) === 'co' ? '협력강사' : '전담'} · ${[...subs].map(id => subj(id)?.name || '').join('·')} · ${gs.join('·')}학년 · 주 ${fmtH(Math.round(total * 10) / 10)}시간`, rows: n, rowLabels, cells });
+    pages.push({ short: `${name} – ${[...subs].map(id => subj(id)?.name || '').join('·')}`, title: `${name} 시간표`, sub: `${kc(t0) === 'co' ? '협력강사' : '전담'} · ${[...subs].map(id => subj(id)?.name || '').join('·')} · ${gs.join('·')}학년 · 주 ${fmtH(Math.round(total * 10) / 10)}시간`, rows: n, rowLabels, cells });
   }
   if (kind === 'classes' || kind === 'grade') for (let g = 1; g <= G; g++) {
     if (kind === 'grade' && g !== classGrade) continue;
@@ -1519,19 +1519,20 @@ function hwpxPages(kind) {
         cells[si][d] = { kind: 'lesson', a: `${o.g}-${o.c}/${e.g}-${e.c}`, b: '홀수주 / 짝수주' };
       }
     }
-    pages.push({ title: `${r.name} 사용 시간표`, sub: `주 ${fmtH(Math.round(total * 10) / 10)}시간 사용`, rows: n, rowLabels, cells });
+    pages.push({ short: r.name, title: `${r.name} 사용 시간표`, sub: `주 ${fmtH(Math.round(total * 10) / 10)}시간 사용`, rows: n, rowLabels, cells });
   }
   return pages;
 }
 async function exportHwpx(kind, btn) {
-  const pages = hwpxPages(kind);
-  if (!pages.length) return ask('만들 시간표가 없습니다', kind === 'rooms' ? '설정의 특별실에서 쓸 곳을 추가해 주세요.' : '설정에서 학급과 전담·강사를 먼저 입력해 주세요.', '확인');
+  const sheet = kind.endsWith('Sheet'), base = sheet ? kind.slice(0, -5) : kind;
+  const pages = hwpxPages(base).map(p => sheet ? { ...p, title: p.short || p.title } : p);
+  if (!pages.length) return ask('만들 시간표가 없습니다', base === 'rooms' ? '설정의 특별실에서 쓸 곳을 추가해 주세요.' : '설정에서 학급과 전담·강사를 먼저 입력해 주세요.', '확인');
   const label = btn.textContent; btn.disabled = true; btn.textContent = '만드는 중…';
   try {
     await Promise.all([loadScript('js/vendor/jszip.min.js', 'JSZip'), loadScript('js/hwpx-template.js', 'HwpxTemplate'), loadScript('js/export-hwpx.js', 'ExportHwpx')]);
     const day = new Date(), ymd = day.toLocaleDateString('sv-SE').replace(/-/g, '');
-    const blob = await window.ExportHwpx.build({ pages, foot: `${day.toLocaleDateString('ko-KR')} 기준 · 전담 시간표 설계` });
-    const name = { teachers: '교사별', classes: '학급별', grade: classGrade + '학년', rooms: '특별실별' }[kind];
+    const blob = await window.ExportHwpx.build({ pages, sheet, title: base === 'rooms' ? '특별실 시간표' : '교과전담 시간표', foot: `${day.toLocaleDateString('ko-KR')} 기준 · 전담 시간표 설계` });
+    const name = { teachers: '교사별', classes: '학급별', grade: classGrade + '학년', rooms: '특별실별' }[base] + (sheet ? '_한장' : '');
     const u = URL.createObjectURL(blob), l = document.createElement('a'); l.href = u; l.download = `전담시간표_${name}_${ymd}.hwpx`; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000);
   } catch (err) {
     console.error('HWPX export', err);

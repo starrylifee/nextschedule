@@ -1198,72 +1198,10 @@ function saveCell(auto) {
   renderStatus(); $(`#view td[data-k="${k}"]`)?.focus({ preventScroll: true });
 }
 
-/* ---------- 사용법 안내 (움직이는 그림을 넘겨 보기) ---------- */
-const GK = 'elem-timetable-guide', gd = $('#guide');
-let gi = 0;
-function gGrid(rows, fn) {
-  let h = '<b></b><em style="grid-column:span 5">월</em><em style="grid-column:span 5">화</em>';
-  for (let r = 0; r < rows; r++) { h += `<b>3-${r + 1}</b>`; for (let c = 0; c < 10; c++) h += fn(r, c) || '<i></i>'; }
-  return `<div class="g-grid" style="--cols:10">${h}</div>`;
-}
-const CUR = '<svg class="g-cur c-menu" viewBox="0 0 24 24"><path d="M4 2l16 9.5-7 1.5 4 7.5-3 1.5-4-7.5L4 19z" fill="#fff" stroke="#1C1F23" stroke-width="1.5" stroke-linejoin="round"/></svg>';
-const GUIDE = [
-  { t: '전담 시간표를 자동으로 짜 줍니다',
-    p: '전담·협력강사 수업을 반 차례대로 계단처럼 놓고, 나머지 칸은 담임 수업으로 채웁니다. 우리 학교 값만 넣으면 됩니다.',
-    art: () => gGrid(6, (r, c) => c === r ? `<i class="on g-pop" style="--i:${r}"></i>` : c === r + 4 ? `<i class="on g-pop" style="--i:${r + 6}"></i>` : '') },
-  { t: '① 우리 학교 정보 넣기',
-    p: '처음에는 위쪽의 "초기 설정"을 누르세요. 학년별 학급 수와 요일별 교시를 차례로 적으면 됩니다. 과목별 주당 시수는 설정 탭에서 확인합니다.',
-    art: () => `<div class="g-card"><h4>학급·교시</h4><div class="g-field">3학년 학급 수<span class="g-pop" style="--i:1">6</span></div><div class="g-field">월요일 교시<span class="g-pop" style="--i:5">5</span></div><div class="g-field">점심<span class="g-pop" style="--i:9">4교시 뒤</span></div></div>
-      <div class="g-card"><h4>주당 시수</h4><div class="g-field">국어<span class="g-pop" style="--i:13">6</span></div><div class="g-field">영어<span class="g-pop" style="--i:16">2</span></div><div class="g-field">과학<span class="g-pop" style="--i:19">3</span></div></div>` },
-  { t: '② 전담 선생님 추가',
-    p: '"영어 34 2"처럼 과목, 학년, 학급당 주 시간을 한 줄로 적고 Enter를 누르면 선생님이 추가되고 바로 배치됩니다.',
-    art: () => `<div class="g-col"><div class="g-input"><span class="tx">영어 34 2</span><span class="caret"></span></div><div class="g-keys"><span class="g-key k-enter">Enter ⏎</span></div><div class="g-row g-new"><i></i><b>영어1</b>영어 · 3·4학년 · 주 2시간</div></div>`
-      + gGrid(6, (r, c) => c === r || c === r + 4 ? `<i><u class="g-late" style="--i:${c}"></u></i>` : '') },
-  { t: '③ 칸을 누르면 할 일 메뉴',
-    p: '전체 화면에서 칸을 누르면 그 옆에 메뉴가 뜹니다. 고치기, 다른 칸과 바꾸기, 시간 옮기기, 비워 둘 시간 정하기를 고르면 됩니다.',
-    art: () => gGrid(6, (r, c) => r === 2 && c === 2 ? `<i class="on"><span class="g-rip r-menu"></span>${CUR}<div class="g-menu"><p>고치기</p><p class="hi">다른 칸과 바꾸기</p><p>영어1 시간 옮기기</p><p>비워 둘 시간으로 정하기</p></div></i>` : c === r || c === r + 4 ? '<i class="on"></i>' : '') },
-  { t: '④ 계단을 통째로 옮기기',
-    p: '메뉴에서 "시간 옮기기"를 고르고 칸에 마우스를 올리면 그 자리에서 시작하는 모습이 미리 보입니다. 방향키로 한 칸씩 밀고 Enter로 정합니다.',
-    art: () => gGrid(6, (r, c) => c === r ? '<i class="pv mv"></i>' : (c + r) % 7 === 3 ? '<i class="on2"></i>' : '')
-      + `<div class="g-col"><div class="g-keys"><span class="g-key">←</span><span class="g-key k-right">→</span>시작 시간 바꾸기</div><div class="g-keys"><span class="g-key">↑</span><span class="g-key">↓</span>시작 반 바꾸기</div><div class="g-keys"><span class="g-key">R</span>순서 뒤집기 (54321)</div><div class="g-keys"><span class="g-key">Enter</span>이대로 정하기</div></div>` },
-  { t: '⑤ 비워 둘 시간과 되돌리기',
-    p: '통합학급처럼 전담 수업을 넣지 않을 칸은 "비워 둘 시간"으로 정하면 수업이 비켜 갑니다. 잘못 바꿨으면 Ctrl+Z로 되돌립니다. 바꾼 내용은 자동으로 저장됩니다.',
-    art: () => gGrid(6, (r, c) => r === 2 && c === 2 ? '<i><s class="hz"></s><u class="dodge"></u><span class="g-note hz" style="left:-1.2rem;top:-1.5rem">통합학급</span></i>' : c === r || c === r + 4 ? '<i class="on"></i>' : '')
-      + '<div class="g-col"><div class="g-keys"><span class="g-key k-undo">Ctrl</span>+<span class="g-key k-undo">Z</span>되돌리기</div><span class="g-chip save">✓ 자동 저장됨</span></div>' },
-  { t: '⑥ 2부제 급식 · 격주(0.5시간) · 함께 들어가기',
-    p: '학급·교시에서 2부제 급식을 켜면 4교시가 저·고학년으로 나뉘고 교사 점심시간이 자동 보장됩니다. "음악 5 0.5", "원어민 영어 56 1 함께"처럼 격주·원어민 동시 수업과 특별실 방과후 불가 시간도 넣을 수 있습니다.',
-    art: () => `<div class="g-card"><h4>학교 맞춤 기능</h4><div class="g-field">2부제 급식<span>4고 / 4저</span></div><div class="g-field">격주(0.5시간)<span>홀수주 / 짝수주</span></div><div class="g-field">원어민 동시<span>영어 + 원어민</span></div><div class="g-field">특별실 방과후<span>불가 시간 지정</span></div></div>` },
-  { t: '⑦ 나눠 보고 내보내기',
-    p: '교사별·학급별·특별실별 탭에서 각자의 시간표를 보고, 한글(.hwpx)·엑셀 파일이나 인쇄로 내보냅니다. 이 안내는 위쪽 "사용법"에서 다시 볼 수 있습니다.',
-    art: () => '<div><div class="g-tabs"><span>전체</span><span>교사별</span><span>학급별</span><span>특별실별</span><b></b></div><div class="g-mini"><div></div><div></div><div></div></div></div><div class="g-col"><span class="btn">한글·엑셀</span><span class="btn">인쇄</span></div>' },
-];
-function guideShow(i) {
-  gi = Math.max(0, Math.min(GUIDE.length - 1, i));
-  const g = GUIDE[gi], last = gi === GUIDE.length - 1;
-  gd.innerHTML = `<div class="g-in"><div class="g-art" aria-hidden="true">${g.art()}</div>
-    <div class="g-txt"><p class="g-step">${gi + 1} / ${GUIDE.length}</p><h2 id="gTitle">${esc(g.t)}</h2><p>${esc(g.p)}</p></div>
-    <div class="g-foot">${last ? '<button class="btn" data-g="skip">예시로 둘러보기</button>' : '<button class="btn" data-g="skip">건너뛰기</button>'}
-      <span class="g-dots">${GUIDE.map((_, j) => `<button data-g="${j}" aria-label="${j + 1}번째 장" aria-current="${j === gi}"></button>`).join('')}</span>
-      <button class="btn" data-g="prev" ${gi ? '' : 'disabled'}>이전</button>
-      <button class="btn primary" data-g="${last ? 'wizard' : 'next'}">${last ? '초기 설정 시작' : '다음 →'}</button></div></div>`;
-  gd.querySelector('.g-foot .primary').focus();
-}
-function guideOpen(i = 0) { closeMenu(false); if (!gd.open) gd.showModal(); guideShow(i); }
-gd.addEventListener('close', () => { try { localStorage.setItem(GK, '1'); } catch {} });
-gd.addEventListener('click', e => {
-  const b = e.target.closest('[data-g]');
-  if (!b) { if (e.target === gd) gd.close(); return; }
-  const a = b.dataset.g;
-  if (a === 'next') guideShow(gi + 1);
-  else if (a === 'prev') guideShow(gi - 1);
-  else if (a === 'skip') gd.close();
-  else if (a === 'wizard') { gd.close(); wizStart(true); }
-  else guideShow(+a);
-});
-gd.addEventListener('keydown', e => {
-  if (e.key === 'ArrowRight') { e.preventDefault(); guideShow(gi + 1); }
-  else if (e.key === 'ArrowLeft') { e.preventDefault(); guideShow(gi - 1); }
-});
+/* ---------- 사용법 안내: js/guide.js(움직이는 안내서) ---------- */
+const GK = Guide.KEY, gd = Guide.el;
+function guideOpen(i = 0) { closeMenu(false); Guide.open(i); }
+Guide.onWizard(() => wizStart(true));
 
 /* ---------- 초기 설정 (학급 수 → 교시 → 전담 → 확인) ---------- */
 const wz = $('#wiz'), WSTEPS = ['학급 수', '교시', '전담 선생님', '확인'];

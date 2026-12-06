@@ -66,6 +66,10 @@
       // 한 장에 모으기(교육계획서 양식)
       sName: font(1150, '#1C1F23', true), sHead: font(900, '#1E3A5F', true), sCell: font(950, '#1C1F23', false), sSmall: font(780, '#526170', false),
       sTitle: font(1800, '#1C1F23', true), titleFill: border('#A8D8DC'), none: noBorder(),
+      // 전교 시간표: 선생님 색(웹앱 --t0~--t15와 같음)
+      mCell: font(900, '#1C1F23', true), mSmall: font(680, '#1C1F23', true), mGrade: font(1000, '#1E3A5F', true),
+      tFill: ['#F6B5A8', '#F9D58A', '#BFE0A0', '#9ADBD0', '#A9CDF5', '#C9B9F2', '#F2B3DA', '#D9C3A5', '#B8E3F0', '#E0E08A',
+        '#F7C59F', '#A7E3B5', '#B5C3F5', '#E7B5F2', '#F2D0C9', '#C5DDD6'].map(c => border(c)),
     };
   }
   const run = (style, value) => '<hp:run charPrIDRef="' + style + '"><hp:t>' + escapeText(value) + '</hp:t></hp:run>';
@@ -148,6 +152,80 @@
     return body + paragraph(s.left, run(s.foot, doc.foot || ''));
   }
 
+  /* 전교 시간표: 교육계획서처럼 두 학년씩 한 표(줄 = 반, 칸 = 요일·교시). 줄이 너무 낮아지면 학년 묶음째 다음 쪽으로 넘긴다.
+     doc.matrix = { days: [{ d: '월', n: 6 }...], grades: [{ g, rows: [{ c, cells: [{ a, color, kind }] }] }], legend: [{ name, color }] } */
+  // GAP: 표 사이 빈 줄 하나의 실제 높이, FOOT: 맨 아래 날짜 줄
+  const M = { G0: 1300, C0: 1000, HD: 1050, MIN: 1500, MAX: 2500, GAP: 1350, TITLE: 2400, FOOT: 1600 };
+  function matrixBlock(grades, days, s, rowH, index) {
+    const nCol = days.reduce((a, x) => a + x.n, 0), cw = Math.floor((W - M.G0 - M.C0) / nCol), width = M.G0 + M.C0 + cw * nCol;
+    const fill = c => c.kind === 'off' ? s.off : c.color >= 0 ? s.tFill[c.color % s.tFill.length] : s.paper;
+    const txt = (st, v) => paragraph(s.center, run(st, v));
+    let rows = '', r = 0, height = 0;
+    const dayRow = first => {
+      let h = '<hp:tr>' + (first ? cell(r, 0, M.G0 + M.C0, M.HD * 2, s.headFill, txt(s.sHead, '학년 / 반'), 2, 2, 40) : cell(r, 0, M.G0 + M.C0, M.HD, s.headFill, txt(s.sHead, ''), 2, 1, 40));
+      let col = 2;
+      for (const x of days) { h += cell(r, col, cw * x.n, M.HD, s.headFill, txt(s.sHead, x.d), x.n, 1, 30); col += x.n; }
+      rows += h + '</hp:tr>'; r++; height += M.HD;
+      if (!first) return;
+      h = '<hp:tr>'; col = 2;
+      for (const x of days) for (let p = 1; p <= x.n; p++) h += cell(r, col++, cw, M.HD, s.headFill, txt(s.sHead, String(p)), 1, 1, 30);
+      rows += h + '</hp:tr>'; r++; height += M.HD;
+    };
+    grades.forEach((gr, gi) => {
+      dayRow(gi === 0);
+      gr.rows.forEach((cr, ci) => {
+        let h = '<hp:tr>';
+        if (ci === 0) h += cell(r, 0, M.G0, rowH * gr.rows.length, s.headFill, txt(s.mGrade, String(gr.g)) + txt(s.sHead, '학년'), 1, gr.rows.length, 40);
+        h += cell(r, 1, M.C0, rowH, s.headFill, txt(s.mGrade, String(cr.c)), 1, 1, 30);
+        cr.cells.forEach((c, j) => { h += cell(r, 2 + j, cw, rowH, fill(c), txt([...(c.a || '')].length > 2 ? s.mSmall : s.mCell, c.a || ''), 1, 1, 20); });
+        rows += h + '</hp:tr>'; r++; height += rowH;
+      });
+    });
+    return tblXml(index, rows, r, 2 + nCol, width, height, s);
+  }
+  function matrixLegend(legend, s, index) {
+    const per = 6, sw = 700, nw = Math.floor(W / per) - sw;
+    let rows = '';
+    for (let i = 0, r = 0; i < legend.length; i += per, r++) {
+      rows += '<hp:tr>';
+      for (let j = 0; j < per; j++) {
+        const x = legend[i + j];
+        rows += cell(r, j * 2, sw, 900, x ? s.tFill[x.color % s.tFill.length] : s.none, paragraph(s.center, run(s.sSmall, '')), 1, 1, 20) +
+          cell(r, j * 2 + 1, nw, 900, s.none, paragraph(s.left, run(s.sCell, x ? x.name : '')), 1, 1, 20);
+      }
+      rows += '</hp:tr>';
+    }
+    const n = Math.ceil(legend.length / per);
+    return tblXml(index, rows, n, per * 2, (sw + nw) * per, 900 * n, s);
+  }
+  function matrixBody(doc, s, controls) {
+    const m = doc.matrix, blocks = [];
+    for (let i = 0; i < m.grades.length; i += 2) blocks.push(m.grades.slice(i, i + 2));   // 1·2, 3·4, 5·6학년
+    const fixed = b => M.HD * (b.length + 1) + M.GAP, classes = b => b.reduce((a, g) => a + g.rows.length, 0);
+    const legendH = (m.legend.length ? 900 * Math.ceil(m.legend.length / 6) + M.GAP : 0) + M.FOOT;
+    // 쪽 나누기: 줄 높이가 M.MIN보다 낮아지지 않게 학년 묶음을 채운다
+    const pages = [];
+    let cur = [], room = H - M.TITLE - M.GAP - legendH;
+    for (const b of blocks) {
+      const need = fixed(b) + classes(b) * M.MIN;
+      if (cur.length && need > room) { pages.push(cur); cur = []; room = H - legendH; }
+      cur.push(b); room -= need;
+    }
+    if (cur.length) pages.push(cur);
+    const bar = tblXml(900, '<hp:tr>' + cell(0, 0, W, M.TITLE, s.titleFill, paragraph(s.center, run(s.sTitle, doc.title || '')), 1, 1, 100) + '</hp:tr>', 1, 1, W, M.TITLE, s);
+    let body = paragraph(s.left, controls + '<hp:run charPrIDRef="' + s.sub + '">' + bar + '<hp:t/></hp:run>'), idx = 0;
+    pages.forEach((pg, pi) => {
+      const avail = H - (pi ? 0 : M.TITLE + M.GAP) - legendH - pg.reduce((a, b) => a + fixed(b), 0);
+      const rowH = Math.max(M.MIN, Math.min(M.MAX, Math.floor(avail / pg.reduce((a, b) => a + classes(b), 0))));
+      pg.forEach((b, bi) => {
+        if (!(pi && !bi)) body += paragraph(s.left, run(s.sSmall, ''));
+        body += inPara(s, matrixBlock(b, m.days, s, rowH, idx++), pi > 0 && bi === 0);
+      });
+    });
+    if (m.legend.length) body += paragraph(s.left, run(s.sSmall, '')) + inPara(s, matrixLegend(m.legend, s, idx++));
+    return body + paragraph(s.left, run(s.foot, doc.foot || ''));
+  }
+
   async function build(doc) {
     const zip = await window.JSZip.loadAsync(window.HwpxTemplate, { base64: true });
     const header = await readXml(zip, 'Contents/header.xml');
@@ -162,7 +240,7 @@
     for (const side of ['header', 'footer']) margin.setAttribute(side, '0');
     const controls = serialize(first(section, 'run'));   // 구역 설정(용지 등)은 첫 문단에 그대로 둔다
     section.documentElement.replaceChildren();
-    const body = doc.sheet ? sheetBody(doc, s, controls) : doc.pages.map((pg, i) =>
+    const body = doc.matrix ? matrixBody(doc, s, controls) : doc.sheet ? sheetBody(doc, s, controls) : doc.pages.map((pg, i) =>
       paragraph(s.left, (i ? '' : controls) + run(s.title, pg.title), i > 0) +
       paragraph(s.left, run(s.sub, pg.sub || '')) +
       table(pg, s, i) +
@@ -170,7 +248,7 @@
     const sectionXml = serialize(section.documentElement).replace(/\s*\/>$/, '>') + body + '</hs:sec>';
     zip.file('Contents/header.xml', serialize(header));
     zip.file('Contents/section0.xml', sectionXml);
-    zip.file('Preview/PrvText.txt', doc.pages.map(p => p.title).join('\r\n'));
+    zip.file('Preview/PrvText.txt', doc.matrix ? doc.title || '' : doc.pages.map(p => p.title).join('\r\n'));
     zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
     return zip.generateAsync({ type: 'blob', mimeType: 'application/hwp+zip', compression: 'DEFLATE' });
   }

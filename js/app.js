@@ -191,7 +191,7 @@ function viewAllIn() {
       ${mode === 'stamp' ? '' : '<button class="btn small" data-act="stamp" title="상담처럼 갑자기 들어온 수업을 담임 시간에 바로 넣습니다">외부 수업 넣기</button>'}
       <button class="btn small" data-act="alts">안 저장·비교${alts().length ? ' (' + alts().length + ')' : ''}</button>
       <button class="btn small" data-act="fresh" title="직접 고정한 칸은 그대로 두고 나머지를 처음부터 다시 배치합니다">처음부터 다시 배치</button>
-      <button class="btn small" data-act="copy">표 복사</button>${EMBEDDED ? '' : '<button class="btn small" data-act="xlsx">엑셀 파일</button><button class="btn small" data-act="print">인쇄</button>'}
+      <button class="btn small" data-act="copy">표 복사</button>${EMBEDDED ? '' : '<button class="btn small" data-act="hwpx" data-v="school" title="교육계획서 전교시간표처럼 두 학년씩 묶어 A4에 담습니다">한글(전교 시간표)</button><button class="btn small" data-act="xlsx">엑셀 파일</button><button class="btn small" data-act="print">인쇄</button>'}
     </div>
     <div class="bar noprint">${chips()}</div>
     <div class="status noprint" id="status" role="status"></div>
@@ -1523,16 +1523,36 @@ function hwpxPages(kind) {
   }
   return pages;
 }
+// 전교 시간표(한글): 줄 = 반, 칸 = 요일·교시. 전담·강사 칸은 웹앱과 같은 색
+function schoolMatrix() {
+  const act = Array.from({ length: G }, (_, i) => i + 1).filter(g => state.classes[g - 1] > 0);
+  const days = DAYS.map((d, di) => ({ d, n: Math.max(0, ...act.map(g => state.periods[g - 1][di])) })).filter(x => x.n);
+  const grades = act.map(g => ({ g, rows: Array.from({ length: state.classes[g - 1] }, (_, i) => {
+    const c = i + 1, cells = [];
+    days.forEach(x => {
+      const d = DAYS.indexOf(x.d);
+      for (let p = 0; p < x.n; p++) {
+        if (p >= state.periods[g - 1][d]) { cells.push({ kind: 'off' }); continue; }
+        const v = cellInfo(g, c, d, p), t = v.t;
+        cells.push({ a: v.txt || '', color: t ? ((t.color % NCOL) + NCOL) % NCOL : -1 });
+      }
+    });
+    return { c, cells };
+  }) }));
+  const seen = new Map();
+  for (const t of state.teachers) if (!seen.has(t.name.trim())) seen.set(t.name.trim(), ((t.color % NCOL) + NCOL) % NCOL);
+  return { days, grades, legend: [...seen].map(([name, color]) => ({ name, color })) };
+}
 async function exportHwpx(kind, btn) {
   const sheet = kind.endsWith('Sheet'), base = sheet ? kind.slice(0, -5) : kind;
-  const pages = hwpxPages(base).map(p => sheet ? { ...p, title: p.short || p.title } : p);
-  if (!pages.length) return ask('만들 시간표가 없습니다', base === 'rooms' ? '설정의 특별실에서 쓸 곳을 추가해 주세요.' : '설정에서 학급과 전담·강사를 먼저 입력해 주세요.', '확인');
+  const school = kind === 'school', pages = school ? [] : hwpxPages(base).map(p => sheet ? { ...p, title: p.short || p.title } : p);
+  if (!school && !pages.length) return ask('만들 시간표가 없습니다', base === 'rooms' ? '설정의 특별실에서 쓸 곳을 추가해 주세요.' : '설정에서 학급과 전담·강사를 먼저 입력해 주세요.', '확인');
   const label = btn.textContent; btn.disabled = true; btn.textContent = '만드는 중…';
   try {
     await Promise.all([loadScript('js/vendor/jszip.min.js', 'JSZip'), loadScript('js/hwpx-template.js', 'HwpxTemplate'), loadScript('js/export-hwpx.js', 'ExportHwpx')]);
     const day = new Date(), ymd = day.toLocaleDateString('sv-SE').replace(/-/g, '');
-    const blob = await window.ExportHwpx.build({ pages, sheet, title: base === 'rooms' ? '특별실 시간표' : '교과전담 시간표', foot: `${day.toLocaleDateString('ko-KR')} 기준 · 전담 시간표 설계` });
-    const name = { teachers: '교사별', classes: '학급별', grade: classGrade + '학년', rooms: '특별실별' }[base] + (sheet ? '_한장' : '');
+    const blob = await window.ExportHwpx.build({ pages, sheet, matrix: school ? schoolMatrix() : null, title: school ? '전교 시간표' : base === 'rooms' ? '특별실 시간표' : '교과전담 시간표', foot: `${day.toLocaleDateString('ko-KR')} 기준 · 전담 시간표 설계` });
+    const name = { teachers: '교사별', classes: '학급별', grade: classGrade + '학년', rooms: '특별실별', school: '전교' }[base] + (sheet ? '_한장' : '');
     const u = URL.createObjectURL(blob), l = document.createElement('a'); l.href = u; l.download = `전담시간표_${name}_${ymd}.hwpx`; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000);
   } catch (err) {
     console.error('HWPX export', err);

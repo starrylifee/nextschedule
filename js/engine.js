@@ -1269,12 +1269,14 @@ function parseQuick(S, txt) {
   txt = String(txt).trim().replace(/\s+/g, ' ');
   if (!txt) return '과목, 학년, 시수를 적어 주세요. 예: 영어 34 2';
   let sj = null, at = -1, len = 0;
-  // 과목 이름이 따로 떨어진 낱말인 곳을 먼저 찾는다("과학실1 과학 4 3"에서 이름 속 '과학'을 과목으로 읽지 않게)
+  // 과목 이름이 따로 떨어진 낱말이고 바로 뒤에 학년이 오는 곳 → 따로 떨어진 낱말 → 아무 곳 순으로 찾는다
+  // ("과학실1 과학 4 3"의 이름 속 '과학', "체육 체육 56 2"의 앞 '체육'을 과목으로 읽지 않게)
   const whole = (nm, i) => (i === 0 || txt[i - 1] === ' ') && (i + nm.length === txt.length || txt[i + nm.length] === ' ');
-  for (const strict of [true, false]) {
+  const gradeNext = (nm, i) => whole(nm, i) && /^ [1-6]/.test(txt.slice(i + nm.length));
+  for (const ok of [gradeNext, whole, () => true]) {
     for (const s of [...S.subjects].sort((a, b) => b.name.length - a.name.length)) {
       for (const nm of [s.name, s.name.replace(/\s/g, '')]) {
-        for (let i = txt.indexOf(nm); i >= 0 && !sj; i = txt.indexOf(nm, i + 1)) if (!strict || whole(nm, i)) { sj = s; at = i; len = nm.length; }
+        for (let i = txt.indexOf(nm); i >= 0 && !sj; i = txt.indexOf(nm, i + 1)) if (ok(nm, i)) { sj = s; at = i; len = nm.length; }
       }
     }
     if (sj) break;

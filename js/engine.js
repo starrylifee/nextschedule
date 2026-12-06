@@ -1247,10 +1247,77 @@ function findSlots(S, plan, q) {
   return out;
 }
 
+/* ---------- 한 줄 입력 읽기 (웹앱 빠른 추가와 스킬이 같이 씀) ---------- */
+function parseGrades(txt) {
+  const out = new Set(), s = String(txt).replace(/학년/g, '');
+  for (const m of s.matchAll(/([1-6])\s*[-~]\s*([1-6])/g)) for (let g = Math.min(+m[1], +m[2]); g <= Math.max(+m[1], +m[2]); g++) out.add(g);
+  for (const ch of s.replace(/([1-6])\s*[-~]\s*([1-6])/g, '')) if (ch >= '1' && ch <= '6') out.add(+ch);
+  return [...out].sort((a, b) => a - b);
+}
+function nextColor(S) {
+  const used = new Array(NCOL).fill(0);
+  for (const t of S.teachers) used[((t.color % NCOL) + NCOL) % NCOL]++;
+  return used.indexOf(Math.min(...used));
+}
+const newRow = (S, o) => ({
+  id: uid('t'), name: '새 교사', kind: 'jd', subj: S.subjects[0]?.id ?? null, grades: [], h: 1, color: nextColor(S),
+  room: '', cls: '', start: 0, sd: 0, sp: 0, dir: 1, maxDay: 0, days: [true, true, true, true, true],
+  week: '', block: 0, pair: '', off: [], ...o,
+});
+// "영어 34 2", "보건 5 0.5", "도덕 5 0.5 짝수주", "원어민 영어 56 1 합동", "뮤지컬 음악 6 2 연강 협력"
+function parseQuick(S, txt) {
+  txt = String(txt).trim().replace(/\s+/g, ' ');
+  if (!txt) return '과목, 학년, 시수를 적어 주세요. 예: 영어 34 2';
+  let sj = null, at = -1, len = 0;
+  // 과목 이름이 따로 떨어진 낱말인 곳을 먼저 찾는다("과학실1 과학 4 3"에서 이름 속 '과학'을 과목으로 읽지 않게)
+  const whole = (nm, i) => (i === 0 || txt[i - 1] === ' ') && (i + nm.length === txt.length || txt[i + nm.length] === ' ');
+  for (const strict of [true, false]) {
+    for (const s of [...S.subjects].sort((a, b) => b.name.length - a.name.length)) {
+      for (const nm of [s.name, s.name.replace(/\s/g, '')]) {
+        for (let i = txt.indexOf(nm); i >= 0 && !sj; i = txt.indexOf(nm, i + 1)) if (!strict || whole(nm, i)) { sj = s; at = i; len = nm.length; }
+      }
+    }
+    if (sj) break;
+  }
+  if (!sj) { const tok = txt.split(' '), i = tok.findIndex(w => S.subjects.some(s => s.short === w)); if (i >= 0) { sj = S.subjects.find(s => s.short === tok[i]); at = tok.slice(0, i).join(' ').length + (i ? 1 : 0); len = tok[i].length; } }
+  if (!sj) return `"${txt}"에서 과목을 찾지 못했습니다. '주당 시수' 표에 있는 과목 이름을 넣어 주세요. 예: 영어 34 2`;
+  const name = txt.slice(0, at).trim().slice(0, 20), o = { subj: sj.id };
+  let grades = null, h = null; const only = [], cnums = [];
+  for (const w of txt.slice(at + len).trim().split(' ').filter(Boolean)) {
+    const rm = S.rooms.find(r => r.name === w);
+    if (rm) o.room = rm.id;
+    else if (/^(함께|같이|합동|동시|코티칭)(:(.+))?$/.test(w)) { const m = w.match(/^(?:함께|같이|합동|동시|코티칭)(?::(.+))?$/); o.kind = 'co'; o.pair = m[1] ? m[1].trim() : '@subj'; }
+    else if (/^(홀수주|홀주|격주)$/.test(w)) o.week = 'odd';
+    else if (/^(짝수주|짝주)$/.test(w)) o.week = 'even';
+    else if (/^(2?연강|연속)$/.test(w)) o.block = 1;
+    else if (/협력|강사/.test(w)) o.kind = 'co';
+    else if (/^(특별실|담임)/.test(w)) o.kind = 'fac';
+    else if (/^[1-6]-\d{1,2}(,\d{1,2})*반?$/.test(w)) { const [g, cs] = w.replace('반', '').split('-'); for (const c of cs.split(',')) only.push([+g, +c]); }
+    else if (/^\d{1,2}([,·]\d{1,2})*반$/.test(w)) cnums.push(...w.replace('반', '').split(/[,·]/).map(Number));
+    else if (!grades && !only.length && !cnums.length && /^[1-6][1-6,·~]*(학년)?$/.test(w)) grades = parseGrades(w);
+    else if (h === null && /^0\.5(시간|시수)?$/.test(w)) { h = 1; if (!o.week) o.week = 'odd'; }
+    else if (h === null && /^\d+(시간|시수)?$/.test(w)) h = int(parseInt(w, 10), 0, MAXP, 1);
+    else return `"${w}"를 읽지 못했습니다. 과목 뒤에 학년과 학급당 주 시수를 적어 주세요. 예: 영어 34 2`;
+  }
+  if (cnums.length) { if (!grades || grades.length !== 1) return '반 번호를 적을 때는 학년을 하나만 적어 주세요. 예: 도덕 3 4반 1 또는 도덕 3-4 1'; for (const c of cnums) only.push([grades[0], c]); }
+  if (only.length) {
+    const gs = [...new Set(only.map(x => x[0]))];
+    if (gs.length > 1 || (grades && grades.some(g => g !== gs[0]))) return '한 번에 한 학년의 반만 적어 주세요. 예: 도덕 3-4 1, 도덕 3-2,4 1';
+    const bad = only.find(([g, c]) => c < 1 || c > S.classes[g - 1]);
+    if (bad) return `${bad[0]}학년에는 ${bad[1]}반이 없습니다(지금 ${S.classes[bad[0] - 1]}개 반). 학급 수를 먼저 확인해 주세요.`;
+    grades = gs; o.cls = [...new Set(only.map(x => x[1]))].sort((a, b) => a - b).join(',');
+  }
+  if (!grades || !grades.length) return '몇 학년을 맡는지 적어 주세요. 예: 영어 34 2';
+  o.grades = grades; o.h = h ?? Math.min(MAXP, Math.ceil(eff(S, sj.id, grades[0])) || 1);
+  if (h === null && eff(S, sj.id, grades[0]) === 0.5 && !o.week) o.week = 'odd';
+  o.name = name || (o.cls ? `${sj.name}(${grades[0]}-${o.cls})` : sj.name + (S.teachers.filter(t => t.subj === sj.id).length + 1));
+  return newRow(S, o);
+}
+
 const TT = {
   DAYS, ND, MAXP, P, G, NCOL, key, uid, int, half, fmtH, kc, wBits, wLabel,
   maxP, dayTimeline, normalizeOff, isOff, cellParts,
-  sample, normalize, parseCls, classesOf, rowHours, roomOf, resKeys, eff, slots, generate, baseOf, findSlots,
+  sample, normalize, parseCls, parseGrades, nextColor, newRow, parseQuick, classesOf, rowHours, roomOf, resKeys, eff, slots, generate, baseOf, findSlots,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = TT; else root.TT = TT;
 })(typeof window !== 'undefined' ? window : globalThis);

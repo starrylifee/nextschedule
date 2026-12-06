@@ -1602,64 +1602,11 @@ async function exportHwpx(kind, btn) {
 }
 
 /* ---------- 입력 처리 ---------- */
-function parseGrades(txt) {
-  const out = new Set(), s = String(txt).replace(/학년/g, '');
-  for (const m of s.matchAll(/([1-6])\s*[-~]\s*([1-6])/g)) for (let g = Math.min(+m[1], +m[2]); g <= Math.max(+m[1], +m[2]); g++) out.add(g);
-  for (const ch of s.replace(/([1-6])\s*[-~]\s*([1-6])/g, '')) if (ch >= '1' && ch <= '6') out.add(+ch);
-  return [...out].sort((a, b) => a - b);
-}
-function nextColor() {
-  const used = new Array(NCOL).fill(0);
-  for (const t of state.teachers) used[((t.color % NCOL) + NCOL) % NCOL]++;
-  return used.indexOf(Math.min(...used));
-}
-const newRow = o => ({
-  id: uid('t'), name: '새 교사', kind: 'jd', subj: state.subjects[0]?.id ?? null, grades: [], h: 1, color: nextColor(),
-  room: '', cls: '', start: 0, sd: 0, sp: 0, dir: 1, maxDay: 0, days: [true, true, true, true, true],
-  week: '', block: 0, pair: '', off: [], ...o,
-});
-// "영어 34 2", "보건 5 0.5", "도덕 5 0.5 짝수주", "원어민 영어 56 1 합동", "뮤지컬 음악 6 2 연강 협력"
-function parseQuick(txt) {
-  txt = String(txt).trim().replace(/\s+/g, ' ');
-  if (!txt) return '과목, 학년, 시수를 적어 주세요. 예: 영어 34 2';
-  let sj = null, at = -1, len = 0;
-  for (const s of [...state.subjects].sort((a, b) => b.name.length - a.name.length)) {
-    for (const nm of [s.name, s.name.replace(/\s/g, '')]) { const i = txt.indexOf(nm); if (i >= 0 && !sj) { sj = s; at = i; len = nm.length; } }
-  }
-  if (!sj) { const tok = txt.split(' '), i = tok.findIndex(w => state.subjects.some(s => s.short === w)); if (i >= 0) { sj = state.subjects.find(s => s.short === tok[i]); at = tok.slice(0, i).join(' ').length + (i ? 1 : 0); len = tok[i].length; } }
-  if (!sj) return `"${txt}"에서 과목을 찾지 못했습니다. '주당 시수' 표에 있는 과목 이름을 넣어 주세요. 예: 영어 34 2`;
-  const name = txt.slice(0, at).trim().slice(0, 20), o = { subj: sj.id };
-  let grades = null, h = null; const only = [], cnums = [];
-  for (const w of txt.slice(at + len).trim().split(' ').filter(Boolean)) {
-    const rm = state.rooms.find(r => r.name === w);
-    if (rm) o.room = rm.id;
-    else if (/^(함께|같이|합동|동시|코티칭)(:(.+))?$/.test(w)) { const m = w.match(/^(?:함께|같이|합동|동시|코티칭)(?::(.+))?$/); o.kind = 'co'; o.pair = m[1] ? m[1].trim() : '@subj'; }
-    else if (/^(홀수주|홀주|격주)$/.test(w)) o.week = 'odd';
-    else if (/^(짝수주|짝주)$/.test(w)) o.week = 'even';
-    else if (/^(2?연강|연속)$/.test(w)) o.block = 1;
-    else if (/협력|강사/.test(w)) o.kind = 'co';
-    else if (/^(특별실|담임)/.test(w)) o.kind = 'fac';
-    else if (/^[1-6]-\d{1,2}(,\d{1,2})*반?$/.test(w)) { const [g, cs] = w.replace('반', '').split('-'); for (const c of cs.split(',')) only.push([+g, +c]); }
-    else if (/^\d{1,2}([,·]\d{1,2})*반$/.test(w)) cnums.push(...w.replace('반', '').split(/[,·]/).map(Number));
-    else if (!grades && !only.length && !cnums.length && /^[1-6][1-6,·~]*(학년)?$/.test(w)) grades = parseGrades(w);
-    else if (h === null && /^0\.5(시간|시수)?$/.test(w)) { h = 1; if (!o.week) o.week = 'odd'; }
-    else if (h === null && /^\d+(시간|시수)?$/.test(w)) h = TT.int(parseInt(w, 10), 0, MAXP, 1);
-    else return `"${w}"를 읽지 못했습니다. 과목 뒤에 학년과 학급당 주 시수를 적어 주세요. 예: 영어 34 2`;
-  }
-  if (cnums.length) { if (!grades || grades.length !== 1) return '반 번호를 적을 때는 학년을 하나만 적어 주세요. 예: 도덕 3 4반 1 또는 도덕 3-4 1'; for (const c of cnums) only.push([grades[0], c]); }
-  if (only.length) {
-    const gs = [...new Set(only.map(x => x[0]))];
-    if (gs.length > 1 || (grades && grades.some(g => g !== gs[0]))) return '한 번에 한 학년의 반만 적어 주세요. 예: 도덕 3-4 1, 도덕 3-2,4 1';
-    const bad = only.find(([g, c]) => c < 1 || c > state.classes[g - 1]);
-    if (bad) return `${bad[0]}학년에는 ${bad[1]}반이 없습니다(지금 ${state.classes[bad[0] - 1]}개 반). 학급 수를 먼저 확인해 주세요.`;
-    grades = gs; o.cls = [...new Set(only.map(x => x[1]))].sort((a, b) => a - b).join(',');
-  }
-  if (!grades || !grades.length) return '몇 학년을 맡는지 적어 주세요. 예: 영어 34 2';
-  o.grades = grades; o.h = h ?? Math.min(MAXP, Math.ceil(eff(sj.id, grades[0])) || 1);
-  if (h === null && eff(sj.id, grades[0]) === 0.5 && !o.week) o.week = 'odd';
-  o.name = name || (o.cls ? `${sj.name}(${grades[0]}-${o.cls})` : sj.name + (state.teachers.filter(t => t.subj === sj.id).length + 1));
-  return newRow(o);
-}
+// 한 줄 입력 읽기("영어 34 2")는 스킬과 같이 쓰도록 engine.js(TT.parseQuick)에 있다
+const parseGrades = TT.parseGrades;
+const nextColor = () => TT.nextColor(state);
+const newRow = o => TT.newRow(state, o);
+const parseQuick = txt => TT.parseQuick(state, txt);
 function quickAdd() {
   const el = $('#quick'), r = parseQuick(el.value);
   if (typeof r === 'string') { quickMsg = r; quickOk = false; refresh(); el.focus?.(); return; }
